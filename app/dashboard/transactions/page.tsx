@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -34,6 +34,7 @@ export default function TransactionsPage() {
   const [refetching, setRefetching] = useState(false);
   const [refetchMessage, setRefetchMessage] = useState<string | null>(null);
   const [total, setTotal] = useState(0);
+  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -66,33 +67,88 @@ export default function TransactionsPage() {
 
   const selectedCard = accs.find((a) => a.id === accountId);
 
+  // Poll the refetch status endpoint until the worker is done. Lives outside
+  // refetch() so we can also resume polling on mount or when the user
+  // switches back to a card that already has a running refetch.
+  const pollRefetchStatus = useCallback(
+    async (cardId: string) => {
+      if (pollTimer.current) clearTimeout(pollTimer.current);
+      try {
+        const res = await api<{
+          status: "idle" | "running" | "succeeded" | "failed";
+          inserted: number | null;
+          error: string | null;
+        }>(`/api/transactions/refetch/status?accountId=${cardId}`);
+
+        if (res.status === "running") {
+          setRefetching(true);
+          setRefetchMessage("Fetching from Gmail…");
+          pollTimer.current = setTimeout(() => pollRefetchStatus(cardId), 2000);
+          return;
+        }
+        if (res.status === "succeeded") {
+          setRefetching(false);
+          setRefetchMessage(`Done. Inserted ${res.inserted ?? 0} transactions.`);
+          await load();
+          return;
+        }
+        if (res.status === "failed") {
+          setRefetching(false);
+          setRefetchMessage(`Refetch failed: ${res.error || "unknown"}`);
+          return;
+        }
+        // "idle" — never run, or terminal state already cleared. Nothing to show.
+        setRefetching(false);
+      } catch (e) {
+        setRefetching(false);
+        setRefetchMessage(
+          `Refetch status check failed: ${e instanceof Error ? e.message : "unknown"}`
+        );
+      }
+    },
+    [load]
+  );
+
+  // When the selected card changes, resume polling if a refetch is already
+  // running for it (e.g. user kicked one off, navigated away, came back).
+  useEffect(() => {
+    if (pollTimer.current) {
+      clearTimeout(pollTimer.current);
+      pollTimer.current = null;
+    }
+    setRefetching(false);
+    setRefetchMessage(null);
+    if (accountId) pollRefetchStatus(accountId);
+    return () => {
+      if (pollTimer.current) clearTimeout(pollTimer.current);
+    };
+  }, [accountId, pollRefetchStatus]);
+
   async function refetch() {
     if (!selectedCard) return;
     const ok = window.confirm(
       `Refetch all transactions for ${selectedCard.cardIssuer} ····${selectedCard.last4}?\n\n` +
         `This will delete ALL existing transactions for this card and pull the last 6 months again from Gmail.\n\n` +
-        `This may take 1-3 minutes for cards with many transactions.`
+        `This runs in the background — you can leave this page and come back.`
     );
     if (!ok) return;
 
     setRefetching(true);
-    setRefetchMessage(null);
+    setRefetchMessage("Starting…");
     try {
-      const res = await api<{ ok: true; inserted: number }>(
+      await api<{ ok: true; alreadyRunning?: boolean }>(
         "/api/transactions/refetch",
         {
           method: "POST",
           body: JSON.stringify({ accountId: selectedCard.id }),
         }
       );
-      setRefetchMessage(`Done. Inserted ${res.inserted} transactions.`);
-      await load();
+      pollRefetchStatus(selectedCard.id);
     } catch (e) {
+      setRefetching(false);
       setRefetchMessage(
         `Refetch failed: ${e instanceof Error ? e.message : "unknown"}`
       );
-    } finally {
-      setRefetching(false);
     }
   }
 
