@@ -67,6 +67,8 @@ export interface User {
   };
 }
 
+export type RefetchStatus = "running" | "succeeded" | "failed";
+
 export interface CreditCardAccount {
   _id?: ObjectId;
   userId: string;
@@ -85,6 +87,15 @@ export interface CreditCardAccount {
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
+
+  // Per-card refetch state. Same trigger-and-poll pattern as discovery —
+  // POST /api/transactions/refetch flips status to "running" and the UI
+  // polls /api/transactions/refetch/status until it's terminal.
+  refetchStatus?: RefetchStatus;
+  refetchStartedAt?: Date;
+  refetchFinishedAt?: Date;
+  refetchInserted?: number;
+  refetchError?: string;
 }
 
 export interface CreditCardStatement {

@@ -84,7 +84,12 @@ export async function runHistorical(userId: string): Promise<void> {
  * Refetch entry point — wipes existing transactions for ONE card, then
  * re-runs the alert search for the same window. Idempotent.
  *
- * Returns the number of transactions inserted.
+ * Owns the cc_accounts.refetchStatus state machine:
+ *   running → (succeeded | failed). The HTTP route starts this without
+ *   awaiting; the UI polls /api/transactions/refetch/status to see progress.
+ *
+ * Returns the number of transactions inserted (also persisted as
+ * refetchInserted on the account doc).
  */
 export async function runHistoricalForCard(
   userId: string,
@@ -103,26 +108,69 @@ export async function runHistoricalForCard(
     `[historical] REFETCH: ${card.cardIssuer} ****${card.last4} (accountId=${accountId})`
   );
 
-  // 1. Clear existing transactions for this card.
-  const t = await transactions();
-  const delTxn = await t.deleteMany({ userId, accountId });
-  console.log(`[historical] deleted ${delTxn.deletedCount} existing transactions`);
+  // Mark running. Don't fail the whole job if this update fails — the worker
+  // can still proceed; the UI just won't see progress.
+  await a.updateOne(
+    { _id: card._id },
+    {
+      $set: {
+        refetchStatus: "running",
+        refetchStartedAt: new Date(),
+        updatedAt: new Date(),
+      },
+      $unset: { refetchError: "", refetchFinishedAt: "", refetchInserted: "" },
+    }
+  );
 
-  // 2. Clear processed-flag on alert email entries for this card so we
-  //    re-parse them. We only clear non-statement entries — statement emails
-  //    are owned by the discovery worker and shouldn't be re-processed here.
-  const ee = await emailEntries();
-  const delEntries = await ee.deleteMany({
-    userId,
-    classification: { $in: ["transaction_alert", "payment_alert", "refund_alert"] },
-  });
-  console.log(`[historical] cleared ${delEntries.deletedCount} alert email entries`);
+  try {
+    // 1. Clear existing transactions for this card.
+    const t = await transactions();
+    const delTxn = await t.deleteMany({ userId, accountId });
+    console.log(`[historical] deleted ${delTxn.deletedCount} existing transactions`);
 
-  // 3. Re-run the per-card sync.
-  const gmail = await getGmailClient(userId);
-  const inserted = await syncOneCard(gmail, userId, card);
-  console.log(`[historical] refetch complete — inserted ${inserted} transactions`);
-  return inserted;
+    // 2. Clear processed-flag on alert email entries for this card so we
+    //    re-parse them. We only clear non-statement entries — statement emails
+    //    are owned by the discovery worker and shouldn't be re-processed here.
+    const ee = await emailEntries();
+    const delEntries = await ee.deleteMany({
+      userId,
+      classification: { $in: ["transaction_alert", "payment_alert", "refund_alert"] },
+    });
+    console.log(`[historical] cleared ${delEntries.deletedCount} alert email entries`);
+
+    // 3. Re-run the per-card sync.
+    const gmail = await getGmailClient(userId);
+    const inserted = await syncOneCard(gmail, userId, card);
+    console.log(`[historical] refetch complete — inserted ${inserted} transactions`);
+
+    await a.updateOne(
+      { _id: card._id },
+      {
+        $set: {
+          refetchStatus: "succeeded",
+          refetchFinishedAt: new Date(),
+          refetchInserted: inserted,
+          updatedAt: new Date(),
+        },
+      }
+    );
+    return inserted;
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.error("[historical] refetch failed", e);
+    await a.updateOne(
+      { _id: card._id },
+      {
+        $set: {
+          refetchStatus: "failed",
+          refetchFinishedAt: new Date(),
+          refetchError: msg,
+          updatedAt: new Date(),
+        },
+      }
+    );
+    throw e;
+  }
 }
 
 /**
