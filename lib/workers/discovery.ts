@@ -1,13 +1,3 @@
-// Discovery worker:
-// 1. Search Gmail for credit card statement emails over the last DISCOVERY_DAYS.
-//    Tries 3 progressively-broader queries and stops once we find emails.
-// 2. For each email, download PDF attachments and try to decrypt them.
-// 3. Extract text, regex-parse for CARD METADATA only (issuer, last4, limits,
-//    due, dates). Fall back to Gemini if regex didn't recognize the bank.
-// 4. Upsert accounts + statements. Transactions are NOT extracted here —
-//    they come from per-card alert emails in the historical worker.
-// 5. Track progress on the user doc so the UI can show what's happening.
-
 import { ObjectId } from "mongodb";
 import {
   users,
@@ -29,6 +19,7 @@ import {
 import {
   constructPasswordCandidates,
   constructBruteForceCandidates,
+  constructDOBBruteForceCandidates,
 } from "@/lib/pdf/passwords";
 import { decryptAndExtract } from "@/lib/pdf/decrypt";
 import {
@@ -110,7 +101,8 @@ export async function runDiscovery(userId: string): Promise<void> {
   try {
     const gmail = await getGmailClient(userId);
 
-    // Try queries from most specific to broadest. Stop once we have emails.
+    // Queries widen from most-specific (subject + attachment) to broadest
+    // (any PDF in window); classifier later drops non-CC matches.
     const allIds = new Set<string>();
 
     const tryQuery = async (label: string, q: string) => {
@@ -134,7 +126,6 @@ export async function runDiscovery(userId: string): Promise<void> {
     }
 
     if (allIds.size === 0) {
-      // Last resort: any PDF attachment in the window. Classifier drops non-CC.
       progress.currentStep = "fallback: scanning all PDF attachments";
       await saveProgress();
       await tryQuery("any-pdf", buildAllBankEmailsQuery(DISCOVERY_DAYS));
@@ -209,8 +200,7 @@ async function processOneStatementEmail(
     `[discovery] processing email "${email.subject.slice(0, 60)}" from ${email.from}, attachments=${email.attachments.length}`
   );
 
-  // Cheap classifier — drop non-credit-card emails before downloading PDFs.
-  // (We searched broadly by subject; not every match is a credit card.)
+  // Drop non-credit-card emails before downloading PDFs.
   const cls = classifyEmail({ subject: email.subject, body: email.bodyText });
 
   await ee.updateOne(
@@ -242,12 +232,27 @@ async function processOneStatementEmail(
   let parsed: ParsedStatement | null = null;
   let isDecrypted = false;
   let sourceType: CreditCardStatement["sourceType"] = "email_body";
+  // Tracks whether we saw a password-protected PDF that we couldn't crack.
+  // If we did, the email-body fallback below is suppressed — that body is
+  // marketing/footer text and feeding it to the LLM hallucinates cards.
+  let sawProtectedPdf = false;
 
   for (const att of email.attachments) {
     if (!att.mimeType.toLowerCase().includes("pdf")) continue;
     progress.pdfsAttempted++;
     const bytes = await getAttachmentBytes(gmail, messageId, att.id);
     console.log(`[discovery] decrypting ${att.filename} (${bytes.length} bytes)`);
+
+    // Filename often contains card last4 / customer-id digits. Pass the last
+    // 2 as a prefix hint to narrow the 6-digit brute force from 1M to ~10k.
+    // Skip the hint when the filename looks like a YYYYMMDD statement date —
+    // those digits are unrelated to the card number.
+    const filenameDigits = (att.filename || "").replace(/\D/g, "");
+    const looksLikeDate = /^20\d{6}$/.test(filenameDigits);
+    const prefix6 =
+      !looksLikeDate && filenameDigits.length >= 2
+        ? filenameDigits.slice(-2)
+        : "";
 
     const candidates = [
       ...constructPasswordCandidates({
@@ -261,18 +266,36 @@ async function processOneStatementEmail(
         "",
         500
       ),
+      ...constructDOBBruteForceCandidates(
+        { firstName: user.firstName, lastName: user.lastName, dob: user.dob },
+        { tailLength: 4, maxAttempts: 1500 }
+      ),
+      // HSBC TravelOne: DDMMYY + last 6 digits of card (1M space per DOB base).
+      // Without a filename hint that's the full 1M; with a 2-digit hint ~10k.
+      // We emit the full space and let decrypt's MAX_ATTEMPTS/TIMEOUT govern.
+      ...constructDOBBruteForceCandidates(
+        { firstName: user.firstName, lastName: user.lastName, dob: user.dob },
+        { tailLength: 6, maxAttempts: prefix6 ? 20000 : 1_000_000, prefixDigits: prefix6 }
+      ),
     ];
 
     const dec = await decryptAndExtract(bytes, candidates);
     console.log(
-      `[discovery] decrypt result: textLen=${dec.text.length}, isDecrypted=${dec.isDecrypted}, pwd=${dec.passwordUsed || "none"}`
+      `[discovery] decrypt result: textLen=${dec.text.length}, isDecrypted=${dec.isDecrypted}, protected=${dec.wasPasswordProtected}, pwd=${dec.passwordUsed || "none"}, schema=${dec.passwordSchema || "n/a"}`
     );
+    // Real statements are always password-protected. Unencrypted PDFs in a
+    // statement email are MITC / marketing / T&C boilerplate — skip them so
+    // the LLM doesn't hallucinate a card from terms-and-conditions text.
+    if (!dec.wasPasswordProtected) {
+      console.log(`[discovery] skip — ${att.filename} is not password-protected`);
+      continue;
+    }
+    sawProtectedPdf = true;
     if (!dec.text) continue;
     progress.pdfsDecrypted++;
     isDecrypted = dec.isDecrypted;
     sourceType = "pdf";
 
-    // Tier 1 — bank-specific regex parser (HDFC, ICICI, Axis, SBI, generic).
     const bankAttempt = parseStatementByBank(dec.text);
     parsed = bankAttempt.parsed;
     console.log(
@@ -280,11 +303,16 @@ async function processOneStatementEmail(
         `parsed=${parsed ? `${parsed.cardIssuer} ****${parsed.last4} (totalDue=${parsed.totalDue}, limit=${parsed.creditLimit})` : "null"}`
     );
 
-    // Tier 2 — Gemini fallback ONLY if regex couldn't extract card metadata
-    // (unknown bank or layout) AND Gemini is configured.
     if (!isStatementComplete(parsed) && isGeminiConfigured()) {
       console.log("[discovery] result is sparse — trying Gemini fallback");
-      const g = await extractStatementWithGemini(dec.text);
+      // Schema reveals where last4 lives inside the cracked password so the
+      // LLM doesn't have to guess it from the masked PDF text.
+      const g = await extractStatementWithGemini(
+        dec.text,
+        dec.passwordUsed && dec.passwordSchema
+          ? { password: dec.passwordUsed, schema: dec.passwordSchema }
+          : undefined
+      );
       if (g && (!parsed || g.last4)) {
         parsed = g;
       }
@@ -300,8 +328,10 @@ async function processOneStatementEmail(
     }
   }
 
-  // Email-body fallback when no PDF or PDFs all failed.
-  if (!parsed) {
+  // Body fallback is for HTML-only statement emails (no PDF). If we found a
+  // password-protected PDF but couldn't crack it, the body is marketing
+  // boilerplate — running it through Gemini hallucinates card records.
+  if (!parsed && !sawProtectedPdf) {
     const bodyText = email.bodyText || email.snippet || "";
     if (bodyText.length > 200) {
       const bodyAttempt = parseStatementByBank(bodyText);
@@ -316,10 +346,21 @@ async function processOneStatementEmail(
   }
 
   if (!parsed || !parsed.last4) {
-    console.log(`[discovery] no usable data extracted from message ${messageId}`);
+    if (sawProtectedPdf) {
+      console.log(
+        `[discovery] found password-protected statement PDF but could not crack it for message ${messageId} — needs card last digits from user`
+      );
+    } else {
+      console.log(`[discovery] no usable data extracted from message ${messageId}`);
+    }
     await ee.updateOne(
       { userId, emailMessageId: messageId },
-      { $set: { processed: true, processingError: "no_data" } }
+      {
+        $set: {
+          processed: true,
+          processingError: sawProtectedPdf ? "decrypt_failed" : "no_data",
+        },
+      }
     );
     return;
   }
@@ -371,7 +412,6 @@ async function processOneStatementEmail(
     progress.cardsFound++;
   }
 
-  // Save statement metadata only — transactions come from alert emails later.
   const s = await statements();
   await s.updateOne(
     { userId, emailMessageId: messageId },
@@ -408,3 +448,4 @@ async function processOneStatementEmail(
   );
 
 }
+

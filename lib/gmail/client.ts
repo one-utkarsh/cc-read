@@ -52,7 +52,6 @@ export async function exchangeCodeForTokens(
   if (!tokens.access_token) throw new Error("No access token returned");
   oauth.setCredentials(tokens);
 
-  // Fetch the user's profile (email, given_name, family_name, picture)
   const userInfo = await google.oauth2({ version: "v2", auth: oauth }).userinfo.get();
   const email = userInfo.data.email;
   if (!email) throw new Error("No email returned from Google");
@@ -82,7 +81,6 @@ export async function getGmailClient(userId: string): Promise<gmail_v1.Gmail> {
     expiry_date: user.gmail.tokenExpiresAt.getTime(),
   });
 
-  // Refresh if expiring within 5 min
   if (user.gmail.tokenExpiresAt.getTime() - Date.now() < 5 * 60 * 1000) {
     try {
       const { credentials } = await oauth.refreshAccessToken();

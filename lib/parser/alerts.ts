@@ -18,7 +18,8 @@ export function parseTransactionAlert(opts: {
   receivedAt: Date;
 }): AlertParseResult {
   const issuer =
-    detectIssuerFromSender(opts.from) || detectIssuerFromText(`${opts.subject}\n${opts.body}`);
+    detectIssuerFromSender(opts.from) ||
+    detectIssuerFromText(`${opts.subject}\n${opts.body}`);
   const last4 = extractLast4(`${opts.subject}\n${opts.body}`);
 
   const parser = issuer ? PARSERS[issuer] : null;
@@ -32,13 +33,13 @@ export function parseTransactionAlert(opts: {
     if (txn) return { txn, issuer, last4 };
   }
 
-  // Generic fallback
   const all = `${opts.subject}\n${opts.body}`;
   const amt = parseAmountToPaise(all);
   if (!amt) return { txn: null, issuer, last4 };
 
-  const dm = /\bon\s+(\d{1,2}[\s/\-][\w]{3,9}[\s/\-]\d{2,4})/i.exec(all) ||
-             /\bon\s+(\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4})/i.exec(all);
+  const dm =
+    /\bon\s+(\d{1,2}[\s/\-][\w]{3,9}[\s/\-]\d{2,4})/i.exec(all) ||
+    /\bon\s+(\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4})/i.exec(all);
   const date = (dm && parseFlexibleDate(dm[1], opts.receivedAt.getUTCFullYear())) || opts.receivedAt;
   const mm =
     /\bat\s+([A-Za-z][\w\s\-&'.]+?)\s+(?:on|dated|@)/i.exec(all) ||

@@ -1,17 +1,25 @@
-// Decrypt + extract text from a credit card statement PDF.
-// Uses `mupdf` (pure WASM npm package). No system binaries required —
-// works on Vercel / serverless / Docker without extra setup.
+// Budgets sized for HSBC's DDMMYY+last6 (~1M space per DOB base when we
+// have no filename hint). mupdf rejects wrong passwords in <1ms, so 1M
+// attempts fits in a few minutes on modern hardware.
+const TIMEOUT_MS = 5 * 60_000;
+const MAX_ATTEMPTS = 1_500_000;
 
-const TIMEOUT_MS = 30_000;
-const MAX_ATTEMPTS = 2000;
+import type { PasswordCandidate } from "./passwords";
 
 export interface DecryptResult {
   text: string;
   isDecrypted: boolean;
   passwordUsed?: string;
+  // Schema that generated the winning password (e.g. "DDMMYYYY + last6-of-card").
+  passwordSchema?: string;
+  // True if mupdf reported the PDF needed a password. We use this in the
+  // worker to drop unencrypted attachments (MITC docs, marketing PDFs)
+  // since real statements are always password-protected.
+  wasPasswordProtected: boolean;
 }
 
-// mupdf is an ESM package with top-level await — load it dynamically.
+
+// mupdf has top-level await — load dynamically.
 type MupdfModule = typeof import("mupdf");
 let mupdfPromise: Promise<MupdfModule> | null = null;
 function loadMupdf(): Promise<MupdfModule> {
@@ -21,29 +29,37 @@ function loadMupdf(): Promise<MupdfModule> {
 
 export async function decryptAndExtract(
   pdfBuffer: Buffer,
-  candidates: string[]
+  candidates: PasswordCandidate[]
 ): Promise<DecryptResult> {
   const mupdf = await loadMupdf();
   const bytes = new Uint8Array(pdfBuffer);
 
-  // Try opening unencrypted first.
   const direct = openAndExtract(mupdf, bytes, null);
-  if (direct.ok) return { text: direct.text, isDecrypted: false };
+  if (direct.ok) {
+    return { text: direct.text, isDecrypted: false, wasPasswordProtected: false };
+  }
   if (!direct.needsPassword) {
-    // Document opened but text was empty / image-only — caller falls back to LLM.
-    return { text: direct.text, isDecrypted: false };
+    // Opened but empty / image-only — caller falls back to LLM.
+    return { text: direct.text, isDecrypted: false, wasPasswordProtected: false };
   }
 
-  // Walk through password candidates.
   const start = Date.now();
   let attempts = 0;
-  for (const pwd of candidates) {
+  for (const c of candidates) {
     if (Date.now() - start > TIMEOUT_MS || attempts >= MAX_ATTEMPTS) break;
     attempts++;
-    const r = openAndExtract(mupdf, bytes, pwd);
-    if (r.ok) return { text: r.text, isDecrypted: true, passwordUsed: pwd };
+    const r = openAndExtract(mupdf, bytes, c.password);
+    if (r.ok) {
+      return {
+        text: r.text,
+        isDecrypted: true,
+        passwordUsed: c.password,
+        passwordSchema: c.schema,
+        wasPasswordProtected: true,
+      };
+    }
   }
-  return { text: "", isDecrypted: false };
+  return { text: "", isDecrypted: false, wasPasswordProtected: true };
 }
 
 interface OpenResult {
@@ -63,7 +79,7 @@ function openAndExtract(
 
     if (doc.needsPassword()) {
       if (!password) return { ok: false, text: "", needsPassword: true };
-      // authenticatePassword: bitfield > 0 = success; 0 = failure.
+      // authenticatePassword: bitfield > 0 = success.
       const accepted = doc.authenticatePassword(password);
       if (!accepted) return { ok: false, text: "", needsPassword: true };
     }
@@ -87,7 +103,7 @@ function openAndExtract(
     if (text.length < 50) return { ok: false, text: "", needsPassword: false };
     return { ok: true, text, needsPassword: false };
   } catch {
-    // Most "wrong password" errors throw here.
+    // Wrong-password errors land here.
     return { ok: false, text: "", needsPassword: true };
   } finally {
     try {

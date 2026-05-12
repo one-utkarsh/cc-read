@@ -1,7 +1,3 @@
-// User-facing category list for credit card transactions.
-// Used by the category-update API and the dashboard's category filter.
-// Categorization is currently manual — users tag transactions themselves.
-
 export const CC_CATEGORIES = [
   "Shopping",
   "Food & Drinks",

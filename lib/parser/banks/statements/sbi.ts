@@ -1,5 +1,3 @@
-// SBI Card credit card statement PDF parser.
-
 import type { ParsedStatement } from "@/lib/types";
 import {
   PDF_AMT,
@@ -72,7 +70,6 @@ export function parseSBIStatement(text: string): ParsedStatement | null {
   cardName = extractGenericCardName(text);
   const last4 = extractLast4Generic(text);
 
-  // Transactions intentionally not parsed here — they come from alert emails.
   if (extracted === 0 && !last4) return null;
   if (!last4) return null;
 

@@ -1,24 +1,12 @@
-// Shared helpers used by every bank's statement parser.
-//
-// Why the weird characters in regexes? PDF text extraction garbles the rupee
-// symbol ₹ into different characters depending on the font/encoder used:
-//   - HDFC PDFs: ₹ shows up as "C" or "c"
-//   - ICICI PDFs: ₹ shows up as "Á" / "À" / backtick
-//   - Axis PDFs: ₹ is usually preserved or omitted
-// So our amount patterns accept any of these as the optional prefix.
-
 import type { ParsedTransaction, TransactionType } from "@/lib/types";
 
-/** Optional rupee-prefix character class. Order matters — backtick last. */
+// PDF text extraction garbles ₹ into different characters per bank font:
+// HDFC → "C"/"c", ICICI → "Á"/"À"/backtick, Axis → preserved or omitted.
+// Amount patterns accept any of these as the optional prefix.
 export const PDF_AMT_PREFIX = "[CcÁÀRr₹\\`]?\\s*";
-
-/** Capture group for an Indian-format amount, e.g. 1,23,456.78 */
 export const PDF_AMT_GROUP = "([\\d,]+\\.?\\d*)";
-
-/** Combined: optional prefix + amount group. */
 export const PDF_AMT = PDF_AMT_PREFIX + PDF_AMT_GROUP;
 
-/** Convert "1,23,456.78" → 12345678 paise. */
 export function parseIndianAmountToPaise(s: string): number | null {
   if (!s) return null;
   const cleaned = s.replace(/,/g, "").trim();
@@ -42,7 +30,6 @@ const MONTHS_LOWER: Record<string, number> = {
   dec: 11, december: 11,
 };
 
-/** Parse "12 Apr 2026", "12 April, 2026", "12-Apr-2026", "12/Apr/2026". */
 export function parseNamedDate(s: string): Date | null {
   if (!s) return null;
   const m = /(\d{1,2})[\s/\-,]+([A-Za-z]{3,9})[\s/\-,]+(\d{2,4})/.exec(s.trim());
@@ -55,7 +42,6 @@ export function parseNamedDate(s: string): Date | null {
   return new Date(Date.UTC(year, mon, day));
 }
 
-/** Parse "April 12, 2026", "April 12 2026". */
 export function parseFullMonthDate(s: string): Date | null {
   if (!s) return null;
   const m = /([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})/.exec(s.trim());
@@ -67,7 +53,7 @@ export function parseFullMonthDate(s: string): Date | null {
   return new Date(Date.UTC(year, mon, day));
 }
 
-/** Parse "12/04/2026", "12-04-2026" (DD/MM/YYYY — Indian convention). */
+// DD/MM/YYYY — Indian convention.
 export function parseDDMMYYYYDate(s: string): Date | null {
   if (!s) return null;
   const m = /(\d{1,2})[/\-](\d{1,2})[/\-](\d{2,4})/.exec(s.trim());
@@ -80,16 +66,14 @@ export function parseDDMMYYYYDate(s: string): Date | null {
   return new Date(Date.UTC(year, mon, day));
 }
 
-/** Try every flexible date format. */
 export function parsePDFDate(s: string): Date | null {
   return parseNamedDate(s) || parseFullMonthDate(s) || parseDDMMYYYYDate(s);
 }
 
-/** Generic last-4 extractor used as fallback by all parsers. */
 export function extractLast4Generic(text: string): string {
   const patterns = [
-    /\d{4}X{2,}(\d{4})/, // ICICI: 5241XXXXXXXX7000
-    /\d{4,}\*{2,}(\d{4})/, // Axis: 533467******1285
+    /\d{4}X{2,}(\d{4})/,
+    /\d{4,}\*{2,}(\d{4})/,
     /\d{4,}X{2,}\d{4}.*?(\d{4})/i,
     /card\s+ending\s+(?:in\s+)?(\d{4})/i,
     /ending\s+(?:in\s+|with\s+)?(\d{4})/i,
@@ -102,32 +86,16 @@ export function extractLast4Generic(text: string): string {
   return "";
 }
 
-/** Detect card network from text + issuer hint. */
 export function detectNetwork(
   last4: string,
   issuer: string
 ): "VISA" | "MASTERCARD" | "RUPAY" | "AMEX" | "DINERS" | "UNKNOWN" {
   const i = issuer.toLowerCase();
   if (i.includes("amex") || i.includes("american express")) return "AMEX";
-  // First-digit heuristic on Indian cards:
-  //   3 → AMEX/Diners
-  //   4 → Visa
-  //   5 / 2221-2720 → Mastercard
-  //   6 → Rupay
-  if (last4 && /^\d{4}$/.test(last4)) {
-    const first = last4.charAt(0);
-    // We don't actually know the *first* digit of the card from last4 — so this
-    // is a no-op. Keep as UNKNOWN unless the issuer name itself tells us.
-    void first;
-  }
+  void last4;
   return "UNKNOWN";
 }
 
-/**
- * Common PDF transaction line shape:
- *   12/04/2026  AMAZON IN PURCHASE       1,234.56
- *   12-Apr-26   AMZN MKTPLACE             1,234.56 Cr
- */
 export const PDF_TXN_LINE_RE =
   /(\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}|\d{1,2}[\s/\-][A-Za-z]{3,9}[\s/\-]\d{2,4})\s+(.+?)\s+([\d,]+\.\d{2})\s*(?:(Cr|Dr|CR|DR|cr|dr))?\s*$/;
 
@@ -166,7 +134,6 @@ export function extractPDFTransactions(
   return out;
 }
 
-/** Card-name extractor: "<X> Credit Card Statement" → "<X>" minus bank prefix. */
 export function extractGenericCardName(text: string): string | undefined {
   const m = /(.+?)\s+Credit\s+Card\s+Statement/i.exec(text);
   if (!m) return undefined;

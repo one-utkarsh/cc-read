@@ -1,11 +1,3 @@
-// Historical fetch:
-// For each confirmed card, search the last HISTORICAL_DAYS of email for
-// transaction alerts (and payment/refund alerts). Parse, dedupe, store.
-//
-// Two entry points:
-//   runHistorical(userId)           — onboarding flow, processes every confirmed card
-//   runHistoricalForCard(userId,id) — refetch button, processes ONE card
-
 import { ObjectId } from "mongodb";
 import {
   users,
@@ -27,7 +19,6 @@ import type { gmail_v1 } from "googleapis";
 export const HISTORICAL_DAYS = 180;
 const MAX_PER_CARD = 500;
 
-/** Onboarding entry point — runs after user confirms card selection. */
 export async function runHistorical(userId: string): Promise<void> {
   const u = await users();
   await u.updateOne(
@@ -80,17 +71,9 @@ export async function runHistorical(userId: string): Promise<void> {
   }
 }
 
-/**
- * Refetch entry point — wipes existing transactions for ONE card, then
- * re-runs the alert search for the same window. Idempotent.
- *
- * Owns the cc_accounts.refetchStatus state machine:
- *   running → (succeeded | failed). The HTTP route starts this without
- *   awaiting; the UI polls /api/transactions/refetch/status to see progress.
- *
- * Returns the number of transactions inserted (also persisted as
- * refetchInserted on the account doc).
- */
+// Refetch: wipe existing transactions for ONE card and re-run the alert
+// search. Owns cc_accounts.refetchStatus (running → succeeded|failed); the
+// HTTP route starts this without awaiting and the UI polls for progress.
 export async function runHistoricalForCard(
   userId: string,
   accountId: string
@@ -108,8 +91,6 @@ export async function runHistoricalForCard(
     `[historical] REFETCH: ${card.cardIssuer} ****${card.last4} (accountId=${accountId})`
   );
 
-  // Mark running. Don't fail the whole job if this update fails — the worker
-  // can still proceed; the UI just won't see progress.
   await a.updateOne(
     { _id: card._id },
     {
@@ -123,14 +104,12 @@ export async function runHistoricalForCard(
   );
 
   try {
-    // 1. Clear existing transactions for this card.
     const t = await transactions();
     const delTxn = await t.deleteMany({ userId, accountId });
     console.log(`[historical] deleted ${delTxn.deletedCount} existing transactions`);
 
-    // 2. Clear processed-flag on alert email entries for this card so we
-    //    re-parse them. We only clear non-statement entries — statement emails
-    //    are owned by the discovery worker and shouldn't be re-processed here.
+    // Clear non-statement entries only — statement emails are owned by the
+    // discovery worker.
     const ee = await emailEntries();
     const delEntries = await ee.deleteMany({
       userId,
@@ -138,7 +117,6 @@ export async function runHistoricalForCard(
     });
     console.log(`[historical] cleared ${delEntries.deletedCount} alert email entries`);
 
-    // 3. Re-run the per-card sync.
     const gmail = await getGmailClient(userId);
     const inserted = await syncOneCard(gmail, userId, card);
     console.log(`[historical] refetch complete — inserted ${inserted} transactions`);
@@ -173,13 +151,6 @@ export async function runHistoricalForCard(
   }
 }
 
-/**
- * Search Gmail for alerts mentioning this card's last4 over the last
- * HISTORICAL_DAYS. Query ORs together every common card-masking pattern
- * banks use (XX1234, ****1234, "ending 1234", etc.). Subject filter was
- * removed — too many banks use unusual subjects ("Debit Alert", "Spend
- * Alert") that we'd miss. Classifier downstream filters out non-alerts.
- */
 async function syncOneCard(
   gmail: gmail_v1.Gmail,
   userId: string,
@@ -239,7 +210,7 @@ async function processOneEmail(
   );
 
   if (cls === "irrelevant" || cls === "statement") {
-    // Statements are handled by discovery. Alerts only here.
+    // Statements are handled by discovery; only alerts processed here.
     await ee.updateOne(
       { userId, emailMessageId: messageId },
       { $set: { processed: true } }
@@ -298,6 +269,7 @@ async function processOneEmail(
     );
     return 1;
   } catch {
+    // Duplicate internalId — txn already inserted by an earlier run.
     await ee.updateOne(
       { userId, emailMessageId: messageId },
       { $set: { processed: true } }

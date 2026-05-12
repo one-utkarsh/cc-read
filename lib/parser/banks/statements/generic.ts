@@ -1,6 +1,3 @@
-// Generic / fallback PDF statement parser. Used when the issuer doesn't
-// match any of the bank-specific parsers, or as an extra attempt before LLM.
-
 import type { ParsedStatement } from "@/lib/types";
 import { detectIssuerFromText } from "@/lib/parser/issuer";
 import {
@@ -108,7 +105,6 @@ export function parseGenericStatement(text: string): ParsedStatement | null {
   const last4 = extractLast4Generic(text);
   const issuer = detectIssuerFromText(text) || "Unknown Bank";
 
-  // Transactions intentionally not parsed here — they come from alert emails.
   if (extracted === 0 && !last4) return null;
   if (!last4) return null;
 
