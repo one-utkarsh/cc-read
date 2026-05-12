@@ -37,20 +37,23 @@ export function getGemini(): GoogleGenerativeAI | null {
   return cached;
 }
 
-// Models known to currently have free_tier_limit=0 on AI-Studio keys.
-// We refuse to use these and silently swap to the safe default.
+// Models that 429 instantly on AI-Studio free-tier keys today.
+// gemini-2.5-flash works fine on free tier as of 2026-05.
+// gemma-3/gemma-4 are flaky (500 errors) — use Gemini for structured extraction.
 const BLOCKED_MODELS = new Set([
   "gemini-2.0-flash",
   "gemini-2.0-flash-001",
   "gemini-2.0-flash-lite",
   "gemini-2.0-flash-lite-001",
-  "gemini-2.5-flash",
   "gemini-2.5-pro",
   "gemini-1.5-flash",
   "gemini-1.5-pro",
+  "gemma-3-27b-it",
+  "gemma-4-26b-a4b-it",
+  "gemma-4-31b-it",
 ]);
 
-const SAFE_DEFAULT_MODEL = "gemma-3-27b-it";
+const SAFE_DEFAULT_MODEL = "gemini-2.5-flash";
 
 let warnedSwap = false;
 
@@ -81,9 +84,8 @@ export function getModel(modelName?: string): GenerativeModel | null {
     warnedSwap = true;
   }
 
-  // Gemma models don't support responseMimeType: "application/json".
-  // Detect and drop that flag for them — we strip markdown fences from the
-  // output in safeParseJson() instead.
+  // Gemma models don't support responseMimeType: "application/json" and
+  // tend to return planning notes instead of clean JSON. Tested 2026-05.
   const isGemma = /^gemma/i.test(name);
 
   return g.getGenerativeModel({

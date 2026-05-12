@@ -29,6 +29,7 @@ import {
 import {
   constructPasswordCandidates,
   constructBruteForceCandidates,
+  constructDOBBruteForceCandidates,
 } from "@/lib/pdf/passwords";
 import { decryptAndExtract } from "@/lib/pdf/decrypt";
 import {
@@ -249,6 +250,11 @@ async function processOneStatementEmail(
     const bytes = await getAttachmentBytes(gmail, messageId, att.id);
     console.log(`[discovery] decrypting ${att.filename} (${bytes.length} bytes)`);
 
+    // Filename often contains the card last4 / customer-id digits. Use them
+    // as a prefix hint to narrow the 6-digit brute force from 1M to ~10k.
+    const filenameDigits = (att.filename || "").replace(/\D/g, "");
+    const prefix6 = filenameDigits.length >= 2 ? filenameDigits.slice(-2) : "";
+
     const candidates = [
       ...constructPasswordCandidates({
         firstName: user.firstName,
@@ -260,6 +266,17 @@ async function processOneStatementEmail(
         { firstName: user.firstName, lastName: user.lastName, dob: user.dob },
         "",
         500
+      ),
+      // Last-resort DOB-only fallbacks. Only fire if everything above missed.
+      // 4-digit tail: ~1500 attempts.
+      ...constructDOBBruteForceCandidates(
+        { firstName: user.firstName, lastName: user.lastName, dob: user.dob },
+        { tailLength: 4, maxAttempts: 1500 }
+      ),
+      // 6-digit tail: capped at 500 with a 2-digit filename prefix hint.
+      ...constructDOBBruteForceCandidates(
+        { firstName: user.firstName, lastName: user.lastName, dob: user.dob },
+        { tailLength: 6, maxAttempts: 500, prefixDigits: prefix6 }
       ),
     ];
 
@@ -284,7 +301,16 @@ async function processOneStatementEmail(
     // (unknown bank or layout) AND Gemini is configured.
     if (!isStatementComplete(parsed) && isGeminiConfigured()) {
       console.log("[discovery] result is sparse — trying Gemini fallback");
-      const g = await extractStatementWithGemini(dec.text);
+      // Pass the successful decryption password + its schema to Gemini.
+      // The schema reveals where the card last4 sits inside the password,
+      // so the LLM doesn't have to guess from masked PDF text.
+      const schema = inferPasswordSchema(dec.passwordUsed);
+      const g = await extractStatementWithGemini(
+        dec.text,
+        dec.passwordUsed && schema
+          ? { password: dec.passwordUsed, schema }
+          : undefined
+      );
       if (g && (!parsed || g.last4)) {
         parsed = g;
       }
@@ -407,4 +433,22 @@ async function processOneStatementEmail(
     }
   );
 
+}
+
+// Best-effort: identify which password schema produced the working password,
+// purely from its shape. We hand the schema name to Gemini so it can extract
+// the card last4 from the password without guessing from PDF text. If we can't
+// confidently identify the schema, return null and Gemini falls back to text.
+//
+// TODO: replace with explicit tagging at candidate creation time (return
+// {password, schema} from lib/pdf/passwords.ts instead of strings).
+function inferPasswordSchema(pwd: string | undefined): string | null {
+  if (!pwd) return null;
+  // DDMMYYYY + 4-digit tail = 12 digits. Used by SBI / DOB-fallback path.
+  if (/^\d{12}$/.test(pwd)) return "DDMMYYYY + last4-of-card";
+  // DDMMYY + 4-digit tail = 10 digits. Also DOB-fallback path.
+  if (/^\d{10}$/.test(pwd)) return "DDMMYY + last4-of-card";
+  // 4 uppercase letters + 4 digits = Amex-style FNAME4 + last4.
+  if (/^[A-Z]{4}\d{4}$/.test(pwd)) return "FNAME4-upper + last4-of-card";
+  return null;
 }

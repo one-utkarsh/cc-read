@@ -102,3 +102,41 @@ export function constructBruteForceCandidates(
   }
   return out;
 }
+
+// Last-resort fallback: DOB-base + N-digit numeric tail.
+//
+// We emit BOTH year widths because banks differ:
+//   - SBI:    DDMMYYYY + last4 of card  (8-digit base)
+//   - others: DDMMYY  + last4           (6-digit base)
+//
+// Caps (per width):
+//   - 4-digit tail: 10,000 candidates each, capped at 1500.
+//   - 6-digit tail: 1,000,000 raw → capped at 500, ideally with a prefix hint.
+export function constructDOBBruteForceCandidates(
+  ctx: PasswordContext,
+  opts: { tailLength: 4 | 6; maxAttempts?: number; prefixDigits?: string } = {
+    tailLength: 4,
+  }
+): string[] {
+  const out: string[] = [];
+  const dob = ctx.dob ? parseDOB(ctx.dob) : null;
+  if (!dob) return out;
+
+  const bases = [
+    `${dob.dd}${dob.mm}${dob.yyyy}`, // DDMMYYYY — SBI style
+    `${dob.dd}${dob.mm}${dob.yy}`,   // DDMMYY
+  ];
+  const cap = opts.maxAttempts ?? (opts.tailLength === 4 ? 1500 : 500);
+  const total = opts.tailLength === 4 ? 10000 : 1000000;
+
+  for (const base of bases) {
+    let emitted = 0;
+    for (let i = 0; i < total && emitted < cap; i++) {
+      const tail = String(i).padStart(opts.tailLength, "0");
+      if (opts.prefixDigits && !tail.startsWith(opts.prefixDigits)) continue;
+      out.push(`${base}${tail}`);
+      emitted++;
+    }
+  }
+  return out;
+}

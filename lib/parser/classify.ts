@@ -3,6 +3,9 @@ import type { EmailType } from "@/lib/types";
 // Hints that the email is a *credit-card* statement specifically (not a bank
 // account statement, brokerage statement, etc.). When we drop the sender
 // filter, this is what keeps unrelated "statement" emails out.
+// Keep in sync with STATEMENT_SUBJECT_HINTS in lib/gmail/search.ts —
+// if Gmail search picks up an email by a phrase, the classifier must also
+// recognize it, otherwise discovery silently drops real statements.
 const STATEMENT_SUBJECT_HINTS = [
   "credit card statement",
   "card statement",
@@ -10,6 +13,8 @@ const STATEMENT_SUBJECT_HINTS = [
   "card bill",
   "e-statement",
   "estatement",
+  "monthly statement",
+  "statement of account",
   "statement is ready",
   "statement is generated",
   "statement is now available",

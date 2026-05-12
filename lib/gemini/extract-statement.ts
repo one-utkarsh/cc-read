@@ -28,7 +28,7 @@ Rules:
 - Convert rupee amounts to paise (multiply by 100, no decimals).
 - If a value is missing, use null (do not guess).
 - Do not output a transactions array — those are handled elsewhere.
-
+{DECRYPTION_HINT}
 PDF TEXT:
 """
 {TEXT}
@@ -36,8 +36,28 @@ PDF TEXT:
 
 Return only the JSON object, no markdown, no explanation.`;
 
+// Hint block injected when we successfully decrypted the PDF with a known
+// schema. The point: Indian banks build statement passwords from real card
+// digits (e.g. SBI uses DDMMYYYY + last4-of-card), so the password we cracked
+// the PDF with literally CONTAINS the card's last4. That's far more reliable
+// than scraping the PDF text, where the card number is usually masked to 2
+// visible digits (e.g. "XXXX XXXX XXXX XX34"). We pass the password + the
+// schema that produced it; the LLM slices the relevant digits out.
+function buildDecryptionHint(password: string, schema: string): string {
+  return `
+DECRYPTION HINT — IMPORTANT:
+This PDF was decrypted with password "${password}" using the schema "${schema}".
+Indian banks build statement passwords from real card digits, so the password
+itself reveals the card's last4. For schema "${schema}", extract the last 4
+digits of the password and use them as "last4". DO NOT guess last4 from the
+PDF text — the PDF usually masks the card number (e.g. "XXXX XXXX XXXX XX34"
+only shows 2 digits) and any number you find via regex is likely wrong.
+`;
+}
+
 export async function extractStatementWithGemini(
-  pdfText: string
+  pdfText: string,
+  decryption?: { password?: string; schema?: string }
 ): Promise<ParsedStatement | null> {
   const model = getModel();
   if (!model) {
@@ -49,7 +69,14 @@ export async function extractStatementWithGemini(
     return null;
   }
   const text = pdfText.length > 80_000 ? pdfText.slice(0, 80_000) : pdfText;
-  const prompt = PROMPT.replace("{TEXT}", text);
+  const hint =
+    decryption?.password && decryption.schema
+      ? buildDecryptionHint(decryption.password, decryption.schema)
+      : "";
+  const prompt = PROMPT.replace("{DECRYPTION_HINT}", hint).replace(
+    "{TEXT}",
+    text
+  );
 
   try {
     const res = await model.generateContent(prompt);
