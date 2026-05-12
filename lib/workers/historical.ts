@@ -212,15 +212,25 @@ async function processOneEmail(
 ): Promise<number> {
   const ee = await emailEntries();
   const existing = await ee.findOne({ userId, emailMessageId: messageId });
-  if (existing?.processed) return 0;
+  if (existing?.processed) {
+    console.log(
+      `[historical] msg ${messageId} — already processed (classification=${existing.classification}, error=${existing.processingError || "none"}) — skipping`
+    );
+    return 0;
+  }
 
   const gmail = await getGmailClient(userId);
   const email = await getMessage(gmail, messageId);
+
+  console.log(
+    `[historical] msg ${messageId} — fetched: subject="${email.subject.slice(0, 80)}" from="${email.from}" bodyLen=${email.bodyText.length}`
+  );
 
   const cls = classifyEmail({
     subject: email.subject,
     body: email.bodyText,
   });
+  console.log(`[historical] msg ${messageId} — classified as: ${cls}`);
 
   await ee.updateOne(
     { userId, emailMessageId: messageId },
@@ -240,6 +250,9 @@ async function processOneEmail(
 
   if (cls === "irrelevant" || cls === "statement") {
     // Statements are handled by discovery. Alerts only here.
+    console.log(
+      `[historical] msg ${messageId} — dropped (${cls}). Body preview: ${email.bodyText.replace(/\s+/g, " ").slice(0, 200)}`
+    );
     await ee.updateOne(
       { userId, emailMessageId: messageId },
       { $set: { processed: true } }
@@ -253,8 +266,18 @@ async function processOneEmail(
     body: email.bodyText,
     receivedAt: email.date,
   });
+  console.log(
+    `[historical] msg ${messageId} — parser result: issuer=${result.issuer}, last4=${result.last4}, txn=${
+      result.txn
+        ? `{amount=${result.txn.amount}, merchant="${result.txn.merchant}", date=${result.txn.date.toISOString().slice(0, 10)}, type=${result.txn.type}}`
+        : "null"
+    }`
+  );
 
   if (!result.txn) {
+    console.log(
+      `[historical] msg ${messageId} — PARSE FAILED. Body preview: ${email.bodyText.replace(/\s+/g, " ").slice(0, 400)}`
+    );
     await ee.updateOne(
       { userId, emailMessageId: messageId },
       { $set: { processed: true, processingError: "parse_failed" } }
@@ -292,12 +315,18 @@ async function processOneEmail(
       createdAt: now,
       updatedAt: now,
     } satisfies CreditCardTransaction);
+    console.log(
+      `[historical] msg ${messageId} — INSERTED txn ${internalId} (amount=${amount}, merchant="${result.txn.merchant}", type=${type})`
+    );
     await ee.updateOne(
       { userId, emailMessageId: messageId },
       { $set: { processed: true } }
     );
     return 1;
-  } catch {
+  } catch (e) {
+    console.warn(
+      `[historical] msg ${messageId} — insert failed (likely duplicate internalId=${internalId}): ${e instanceof Error ? e.message : String(e)}`
+    );
     await ee.updateOne(
       { userId, emailMessageId: messageId },
       { $set: { processed: true } }

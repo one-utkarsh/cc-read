@@ -13,7 +13,7 @@ Return a JSON object with this exact shape:
   "cardIssuer": string,            // e.g. "HDFC Bank", "ICICI Bank", "Axis Bank", "SBI Card", "Kotak Mahindra Bank", "American Express", "IDFC First Bank", "AU Small Finance Bank"
   "last4": string,                 // 4-digit last 4 of card number, e.g. "1234"
   "cardNetwork": "VISA"|"MASTERCARD"|"RUPAY"|"AMEX"|"DINERS"|"UNKNOWN",
-  "cardName": string|null,         // product name if visible — e.g. "Regalia", "Amazon Pay", "Magnus", "FIRST Select"
+  "cardName": string|null,         // product/variant name of the card — see "cardName extraction" rule below
   "statementDate": string|null,    // ISO date YYYY-MM-DD
   "billingStart": string|null,     // ISO date YYYY-MM-DD
   "billingEnd": string|null,       // ISO date YYYY-MM-DD
@@ -28,6 +28,32 @@ Rules:
 - Convert rupee amounts to paise (multiply by 100, no decimals).
 - If a value is missing, use null (do not guess).
 - Do not output a transactions array — those are handled elsewhere.
+
+cardName extraction — IMPORTANT:
+Every Indian credit card has a product/variant name that identifies what the
+card is (e.g. "CASHBACK", "PRIME", "Regalia", "Magnus", "Amazon Pay", "MILES
+ELITE", "PIXEL", "FIRST Select", "Tata Neu Infinity"). This is almost always
+printed prominently in the statement header, often next to the bank logo, and
+sometimes also in lines like "<NAME> SBI CARD" or "<bank> <NAME> Credit Card".
+To extract cardName:
+  1. Look at the PDF header/top section AND at any "<X> Credit Card" / "<X>
+     SBI Card" / "<bank> <X> Card" phrases anywhere in the document.
+  2. Strip the bank/issuer name from what you find (so "CASHBACK SBI Card"
+     becomes "CASHBACK", "HDFC Regalia Credit Card" becomes "Regalia",
+     "Tata Neu Infinity SBI Credit Card" becomes "Tata Neu Infinity").
+  3. Strip the trailing word "Card" / "Credit Card" if present.
+  4. Preserve the original capitalization of the product name itself.
+  5. If you genuinely can't find a product name in the document, return null.
+     Do NOT return the bank name alone (e.g. "SBI", "HDFC") as the cardName —
+     that's the issuer, not the product. Return null in that case.
+
+Examples of correct cardName extraction:
+  PDF says "CASHBACK SBI CARD ... Monthly Statement"   → cardName: "CASHBACK"
+  PDF says "HDFC Bank Regalia Credit Card Statement"   → cardName: "Regalia"
+  PDF says "SBI Card PRIME"                            → cardName: "PRIME"
+  PDF says "Tata Neu Infinity SBI Credit Card"         → cardName: "Tata Neu Infinity"
+  PDF says "American Express Membership Rewards Card"  → cardName: "Membership Rewards"
+  PDF only says "SBI Card" (no variant)                → cardName: null
 {DECRYPTION_HINT}
 PDF TEXT:
 """

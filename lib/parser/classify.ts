@@ -58,7 +58,6 @@ const REFUND_HINTS = ["refund", "reversal", "credited back"];
 // "Hard" negatives — substring anywhere drops the email. These never appear
 // inside legitimate txn alerts.
 const NEGATIVE_HINTS = [
-  "otp",
   "kyc",
   "welcome aboard",
   "auto pay setup",
@@ -80,11 +79,18 @@ const NEGATIVE_HINTS = [
 // Real-world examples that hit each pattern but are NOT what we want to drop:
 //   "block your card"  → footer "to block your card SMS CCBLOCK..."
 //   "welcome"          → marketing greeting in the footer
+//   "otp"              → SBI/HDFC "Safe Banking Tip" footer warns users to
+//                        never share their OTP — but this is on every real
+//                        txn alert. Only drop if the SUBJECT is about an OTP.
 const SOFT_NEGATIVE_SUBJECT_HINTS = [
   "block your card",
   "card blocked",
   "card has been blocked",
   "welcome to",
+  "otp",
+  "verification code",
+  "one-time password",
+  "one time password",
 ];
 
 export function classifyEmail(opts: {

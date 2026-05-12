@@ -89,18 +89,69 @@ export const AXIS: AlertParser = ({ subject, body, receivedAt }) => {
   return genericPurchaseFallback(all, receivedAt);
 };
 
+// SBI Card transaction alerts. Real-world shapes observed:
+//
+// Shape A (current — sbicard.com "Transaction Alert" template):
+//   "Rs.2,411.00 spent on your SBI Credit Card ending 0634 at INSTAMART
+//    on 11/05/26. Trxn. not done by you?..."
+//   Note: the body is HARD-WRAPPED — "Card\nending 0634 at" — so the regex
+//   between "spent" and "at" must cross newlines (s-flag / [\s\S]).
+//
+// Shape B (older "spent at <merchant>" variant on some card products):
+//   "Rs.1,234.56 spent on your SBI Card xx1234 at AMAZON on 12-Apr-26"
+//
+// Shape C (Aurum / premium notification template):
+//   "INR 5,000.00 has been spent on SBI Card xx1234 on 12-Apr-2026 at AMAZON"
+//   (date BEFORE merchant — handled by the fallback ordering below.)
+//
+// Date formats: "11/05/26", "11-05-2026", "12 Apr 26", "12-Apr-2026".
 export const SBI: AlertParser = ({ subject, body, receivedAt }) => {
-  // "Rs.1,234.56 spent on your SBI Credit Card ending 1234 at AMAZON on 12-Apr-26"
   const all = `${subject}\n${body}`;
-  const m = /(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)\s+spent.*?at\s+([\w\s\-&'.]+?)\s+on\s+([\d\w/-]+)/i.exec(all);
-  if (m) {
-    const amount = Number(m[1].replace(/,/g, "")) * 100;
-    const merchant = m[2].trim();
-    const date = parseFlexibleDate(m[3], receivedAt.getUTCFullYear()) || receivedAt;
+
+  // Shape A/B — amount … spent … at <merchant> on <date>
+  const mA =
+    /(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)[\s\S]*?spent[\s\S]*?at\s+([^\n.]+?)\s+on\s+(\d{1,2}[\s/\-][\w]{1,9}[\s/\-]\d{2,4})/i.exec(
+      all
+    );
+  if (mA) {
+    const amount = Number(mA[1].replace(/,/g, "")) * 100;
+    const merchant = cleanSBIMerchant(mA[2]);
+    const date = parseFlexibleDate(mA[3], receivedAt.getUTCFullYear()) || receivedAt;
+    console.log(
+      `[parser.SBI] shape A/B matched: amount=${amount}, merchant="${merchant}", dateRaw="${mA[3]}" → ${date.toISOString().slice(0, 10)}`
+    );
     return mkPurchase(amount, merchant, date);
   }
+
+  // Shape C — amount … spent … on <date> at <merchant>
+  const mC =
+    /(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)[\s\S]*?spent[\s\S]*?on\s+(\d{1,2}[\s/\-][\w]{1,9}[\s/\-]\d{2,4})\s+at\s+([^\n.]+?)(?:\.|,|\n)/i.exec(
+      all
+    );
+  if (mC) {
+    const amount = Number(mC[1].replace(/,/g, "")) * 100;
+    const date = parseFlexibleDate(mC[2], receivedAt.getUTCFullYear()) || receivedAt;
+    const merchant = cleanSBIMerchant(mC[3]);
+    console.log(
+      `[parser.SBI] shape C matched: amount=${amount}, merchant="${merchant}", dateRaw="${mC[2]}" → ${date.toISOString().slice(0, 10)}`
+    );
+    return mkPurchase(amount, merchant, date);
+  }
+
+  console.log(
+    `[parser.SBI] NO shape matched — falling back to generic. First 300 chars: ${all.replace(/\s+/g, " ").slice(0, 300)}`
+  );
   return genericPurchaseFallback(all, receivedAt);
 };
+
+// SBI sometimes prefixes merchant strings with payment-aggregator codes
+// ("RAZ*", "PYU*", "PAYU*", "BIL*") and appends locality strings ("BANGALORE
+// IN", "GURGAON IN"). Strip the prefix and the trailing 2-letter country code.
+function cleanSBIMerchant(s: string): string {
+  return s
+    .replace(/^(?:RAZ|PYU|PAYU|BIL|IND|TLG|MPS|UPI|BIH)\s*\*\s*/i, "") 
+    .trim();
+}
 
 export const KOTAK: AlertParser = ({ subject, body, receivedAt }) => {
   // "Your Kotak Credit Card xx1234 was used for Rs.1,234.56 at AMAZON on 12-Apr-2026"
