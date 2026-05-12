@@ -10,7 +10,6 @@ const PUBLIC_PATHS = [
   "/connect",
   "/api/gmail/connect",
   "/api/gmail/callback",
-  "/api/debug/first-email",
 ];
 
 export async function middleware(req: NextRequest) {
