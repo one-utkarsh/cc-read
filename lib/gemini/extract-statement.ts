@@ -62,13 +62,8 @@ PDF TEXT:
 
 Return only the JSON object, no markdown, no explanation.`;
 
-// Hint block injected when we successfully decrypted the PDF with a known
-// schema. The point: Indian banks build statement passwords from real card
-// digits (e.g. SBI uses DDMMYYYY + last4-of-card), so the password we cracked
-// the PDF with literally CONTAINS the card's last4. That's far more reliable
-// than scraping the PDF text, where the card number is usually masked to 2
-// visible digits (e.g. "XXXX XXXX XXXX XX34"). We pass the password + the
-// schema that produced it; the LLM slices the relevant digits out.
+// Bank passwords bake the card's real digits in (e.g. SBI: DDMMYYYY+last4),
+// so the cracked password is a more reliable last4 source than the PDF mask.
 function buildDecryptionHint(password: string, schema: string): string {
   return `
 DECRYPTION HINT — IMPORTANT:
@@ -155,7 +150,7 @@ function normalize(o: Record<string, unknown>): ParsedStatement | null {
     creditLimit: numOrUndef(o.creditLimit),
     availableCredit: numOrUndef(o.availableCredit),
     dueDate: parseDate(o.dueDate),
-    transactions: [], // not extracted at discovery; pulled from alert emails.
+    transactions: [],
   };
 }
 

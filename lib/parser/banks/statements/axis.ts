@@ -1,12 +1,3 @@
-// Axis Bank credit card statement PDF parser.
-//
-// Layout cues:
-//   - Billing period: "12/10/2025 - 10/11/2025" (DD/MM/YYYY)
-//   - Due date: stand-alone DD/MM/YYYY immediately after billing period
-//   - Amounts: "24,881.36   Dr" / "498.00   Dr"
-//   - Card: "533467******1285" (6+4 with asterisks)
-//   - Credit limits: 3 amounts on consecutive lines after card number line.
-
 import type { ParsedStatement } from "@/lib/types";
 import {
   parseIndianAmountToPaise,
@@ -64,7 +55,6 @@ export function parseAxisStatement(text: string): ParsedStatement | null {
     }
   }
 
-  // First two "<amount> Dr" mentions are total due + min due
   const drMatches = [...text.matchAll(AMT_DR_RE)];
   if (drMatches.length >= 2) {
     const a = parseIndianAmountToPaise(drMatches[0][1]);
@@ -103,7 +93,6 @@ export function parseAxisStatement(text: string): ParsedStatement | null {
   if (card) last4 = card[1];
   if (!last4) last4 = extractLast4Generic(text);
 
-  // Transactions intentionally not parsed here — they come from alert emails.
   if (extracted === 0 && !last4) return null;
   if (!last4) return null;
 

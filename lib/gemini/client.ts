@@ -2,8 +2,7 @@ import { GoogleGenerativeAI, type GenerativeModel } from "@google/generative-ai"
 
 let cached: GoogleGenerativeAI | null = null;
 
-// When we hit a 429, skip Gemini calls until this timestamp.
-// Avoids spamming the API + console for the rest of the discovery run.
+// Skip Gemini calls until this timestamp after a 429.
 let cooldownUntil = 0;
 
 export function isGeminiConfigured(): boolean {
@@ -14,12 +13,10 @@ export function isGeminiCoolingDown(): boolean {
   return Date.now() < cooldownUntil;
 }
 
-/** Set a back-off window after a 429. Default 5 min. */
 export function tripGeminiCooldown(ms = 5 * 60 * 1000) {
   cooldownUntil = Math.max(cooldownUntil, Date.now() + ms);
 }
 
-/** Detect a 429 / quota error from the Gemini SDK without depending on its types. */
 export function isQuotaError(e: unknown): boolean {
   if (!e) return false;
   const msg = e instanceof Error ? e.message : String(e);
@@ -37,9 +34,8 @@ export function getGemini(): GoogleGenerativeAI | null {
   return cached;
 }
 
-// Models that 429 instantly on AI-Studio free-tier keys today.
-// gemini-2.5-flash works fine on free tier as of 2026-05.
-// gemma-3/gemma-4 are flaky (500 errors) — use Gemini for structured extraction.
+// Models that 429 instantly or return malformed JSON on AI-Studio free-tier
+// keys as of 2026-05. We silently swap to SAFE_DEFAULT_MODEL.
 const BLOCKED_MODELS = new Set([
   "gemini-2.0-flash",
   "gemini-2.0-flash-001",
@@ -67,9 +63,6 @@ export function getModel(modelName?: string): GenerativeModel | null {
     SAFE_DEFAULT_MODEL
   ).trim();
 
-  // Override broken/zero-quota models with the safe default. This protects
-  // against stale .env.local values that point at gemini-2.x (which currently
-  // have limit=0 for free-tier keys).
   let name = requested;
   if (BLOCKED_MODELS.has(requested)) {
     if (!warnedSwap) {
@@ -84,8 +77,7 @@ export function getModel(modelName?: string): GenerativeModel | null {
     warnedSwap = true;
   }
 
-  // Gemma models don't support responseMimeType: "application/json" and
-  // tend to return planning notes instead of clean JSON. Tested 2026-05.
+  // Gemma models don't support responseMimeType: "application/json".
   const isGemma = /^gemma/i.test(name);
 
   return g.getGenerativeModel({

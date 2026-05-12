@@ -1,11 +1,8 @@
 import type { EmailType } from "@/lib/types";
 
-// Hints that the email is a *credit-card* statement specifically (not a bank
-// account statement, brokerage statement, etc.). When we drop the sender
-// filter, this is what keeps unrelated "statement" emails out.
-// Keep in sync with STATEMENT_SUBJECT_HINTS in lib/gmail/search.ts —
-// if Gmail search picks up an email by a phrase, the classifier must also
-// recognize it, otherwise discovery silently drops real statements.
+// Keep in sync with STATEMENT_SUBJECT_HINTS in lib/gmail/search.ts — if Gmail
+// matches a phrase the classifier doesn't recognize, real statements are
+// silently dropped at the classifier stage.
 const STATEMENT_SUBJECT_HINTS = [
   "credit card statement",
   "card statement",
@@ -20,8 +17,8 @@ const STATEMENT_SUBJECT_HINTS = [
   "statement is now available",
 ];
 
-// Body hints that confirm a statement-shaped email is for a credit card.
-// At least one must appear in the body.
+// At least one must appear in the body — guards against bank account /
+// brokerage statements that share subject phrasing with credit card statements.
 const STATEMENT_BODY_CC_HINTS = [
   "credit card",
   "card ending",
@@ -55,8 +52,8 @@ const PAYMENT_HINTS = [
 
 const REFUND_HINTS = ["refund", "reversal", "credited back"];
 
-// "Hard" negatives — substring anywhere drops the email. These never appear
-// inside legitimate txn alerts.
+// Hard negatives — substring anywhere drops the email. Only put things here
+// that NEVER appear inside legitimate txn alerts (even in footer boilerplate).
 const NEGATIVE_HINTS = [
   "kyc",
   "welcome aboard",
@@ -71,17 +68,9 @@ const NEGATIVE_HINTS = [
   "limit increase",
 ];
 
-// "Soft" negatives — patterns we used to hard-reject but which actually appear
-// inside legitimate boilerplate footers. We only reject if the SUBJECT clearly
-// indicates the email is *about* this thing (e.g. "Card Blocked Successfully")
-// rather than just mentioning it in passing.
-//
-// Real-world examples that hit each pattern but are NOT what we want to drop:
-//   "block your card"  → footer "to block your card SMS CCBLOCK..."
-//   "welcome"          → marketing greeting in the footer
-//   "otp"              → SBI/HDFC "Safe Banking Tip" footer warns users to
-//                        never share their OTP — but this is on every real
-//                        txn alert. Only drop if the SUBJECT is about an OTP.
+// Soft negatives — patterns that appear in real txn-alert footers (SBI/HDFC
+// safety tips, "to block your card SMS…" instructions) so we only reject when
+// the SUBJECT is about the thing, not when it's mentioned in passing in the body.
 const SOFT_NEGATIVE_SUBJECT_HINTS = [
   "block your card",
   "card blocked",
@@ -105,16 +94,10 @@ export function classifyEmail(opts: {
   for (const n of NEGATIVE_HINTS) {
     if (all.includes(n)) return "irrelevant";
   }
-  // Soft negatives: only reject if the SUBJECT is about this thing, not just
-  // a body footer (banks routinely add "to block your card SMS..." footers
-  // to genuine transaction alerts).
   for (const n of SOFT_NEGATIVE_SUBJECT_HINTS) {
     if (subj.includes(n)) return "irrelevant";
   }
 
-  // Statement: subject hint + a body hint specific to credit cards.
-  // (Subject alone isn't enough since "monthly statement" can be a bank account
-  // statement, brokerage statement, etc.)
   const hasStatementSubject = STATEMENT_SUBJECT_HINTS.some((h) => subj.includes(h));
   if (hasStatementSubject) {
     const hasCcHint = STATEMENT_BODY_CC_HINTS.some((h) => body.includes(h));
@@ -127,7 +110,6 @@ export function classifyEmail(opts: {
   if (REFUND_HINTS.some((h) => all.includes(h))) {
     return "refund_alert";
   }
-  // Transaction alert: must have an amount AND a card-ending reference
   const hasAmount = /(?:rs\.?|inr|₹)\s?[\d,]+(?:\.\d{1,2})?/i.test(all);
   const hasCardRef = /(?:card ending|xx\d{4}|ending\s+\d{4}|x{2,}\d{4})/i.test(all);
   if (hasAmount && hasCardRef && TXN_ALERT_HINTS.some((h) => all.includes(h))) {

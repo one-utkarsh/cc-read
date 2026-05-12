@@ -1,5 +1,3 @@
-// Parse rupee amounts to paise.
-
 const AMOUNT_RE =
   /(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)|([\d,]+(?:\.\d{1,2})?)\s*(?:rs\.?|inr|₹|\/-)/i;
 
@@ -28,7 +26,6 @@ export function findAllAmounts(s: string): number[] {
 }
 
 export function extractLast4(text: string): string | null {
-  // Patterns: "card ending 1234", "xx1234", "XXXX1234", "ending in 1234", "ending with 1234"
   const patterns = [
     /card\s+ending\s+(?:in\s+|with\s+)?(\d{4})/i,
     /ending\s+(?:in\s+|with\s+)?(\d{4})/i,

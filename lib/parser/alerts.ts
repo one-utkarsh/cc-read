@@ -17,20 +17,13 @@ export function parseTransactionAlert(opts: {
   body: string;
   receivedAt: Date;
 }): AlertParseResult {
-  const issuerFromSender = detectIssuerFromSender(opts.from);
-  const issuerFromText = issuerFromSender
-    ? null
-    : detectIssuerFromText(`${opts.subject}\n${opts.body}`);
-  const issuer = issuerFromSender || issuerFromText;
+  const issuer =
+    detectIssuerFromSender(opts.from) ||
+    detectIssuerFromText(`${opts.subject}\n${opts.body}`);
   const last4 = extractLast4(`${opts.subject}\n${opts.body}`);
-
-  console.log(
-    `[parseAlert] issuer detection: fromSender="${issuerFromSender}", fromText="${issuerFromText}", final="${issuer}", last4="${last4}"`
-  );
 
   const parser = issuer ? PARSERS[issuer] : null;
   if (parser) {
-    console.log(`[parseAlert] dispatching to ${issuer} parser`);
     const txn = parser({
       subject: opts.subject,
       body: opts.body,
@@ -38,20 +31,15 @@ export function parseTransactionAlert(opts: {
       last4: last4 || undefined,
     });
     if (txn) return { txn, issuer, last4 };
-    console.log(`[parseAlert] ${issuer} parser returned null — trying generic fallback`);
-  } else {
-    console.log(
-      `[parseAlert] no bank-specific parser for issuer="${issuer}" — using generic fallback`
-    );
   }
 
-  // Generic fallback
   const all = `${opts.subject}\n${opts.body}`;
   const amt = parseAmountToPaise(all);
   if (!amt) return { txn: null, issuer, last4 };
 
-  const dm = /\bon\s+(\d{1,2}[\s/\-][\w]{3,9}[\s/\-]\d{2,4})/i.exec(all) ||
-             /\bon\s+(\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4})/i.exec(all);
+  const dm =
+    /\bon\s+(\d{1,2}[\s/\-][\w]{3,9}[\s/\-]\d{2,4})/i.exec(all) ||
+    /\bon\s+(\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4})/i.exec(all);
   const date = (dm && parseFlexibleDate(dm[1], opts.receivedAt.getUTCFullYear())) || opts.receivedAt;
   const mm =
     /\bat\s+([A-Za-z][\w\s\-&'.]+?)\s+(?:on|dated|@)/i.exec(all) ||

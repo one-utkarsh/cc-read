@@ -1,6 +1,3 @@
-// Statement parser router. Detects the issuer from text content, then
-// delegates to the per-bank parser. Falls back to a generic parser.
-
 import type { ParsedStatement } from "@/lib/types";
 import { isHDFCStatement, parseHDFCStatement } from "./hdfc";
 import { isICICIStatement, parseICICIStatement } from "./icici";
@@ -13,11 +10,9 @@ export interface BankParseAttempt {
   parsed: ParsedStatement | null;
 }
 
-/**
- * Try every parser that recognizes the text. Returns the first non-null result.
- * Each parser is independent — if HDFC returns null, we try ICICI, Axis, SBI,
- * then generic. This way a misdetected issuer doesn't lose the data.
- */
+// Try parsers in order; a non-null result wins. If a fingerprint matches but
+// the parser returns null, fall through to the next bank rather than failing —
+// this protects against the IDFC-mentions-HDFC-IFSC type misdetection.
 export function parseStatementByBank(text: string): BankParseAttempt {
   const tried: string[] = [];
 
@@ -42,28 +37,11 @@ export function parseStatementByBank(text: string): BankParseAttempt {
     if (r) return { issuer: "SBI Card", parsed: r };
   }
 
-  // No bank fingerprint matched (or all matched parsers returned null).
-  // Try the generic parser as last regex-only attempt before LLM fallback.
   const g = parseGenericStatement(text);
   return { issuer: tried.join("/") || "Unknown", parsed: g };
 }
 
-/**
- * Decide if the regex result has the FULL card metadata. If anything is
- * missing, the worker falls through to Gemini.
- *
- * "Complete" means ALL of these are present:
- *   - last4
- *   - a recognized issuer (not "Unknown Bank")
- *   - totalDue
- *   - creditLimit
- *   - minDue
- *   - dueDate
- *
- * If even one is missing → Gemini fallback fires.
- *
- * Statements never carry transactions here — those come from alert emails.
- */
+// Used to decide whether to fall through to the Gemini fallback.
 export function isStatementComplete(s: ParsedStatement | null): boolean {
   if (!s) return false;
   if (!s.last4) return false;

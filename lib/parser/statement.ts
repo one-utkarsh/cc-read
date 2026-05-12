@@ -1,6 +1,3 @@
-// Regex-based parser for credit card statements (PDF text or HTML email body).
-// If the result is sparse (missing last4 OR < 3 transactions), the caller falls back to Gemini.
-
 import { detectIssuerFromText, detectNetwork } from "@/lib/parser/issuer";
 import { extractLast4 } from "@/lib/parser/amount";
 import { parseFlexibleDate } from "@/lib/parser/dates";
@@ -85,9 +82,6 @@ function escape(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-// Look for lines like:
-//   12/04/2026  AMAZON IN PURCHASE       1,234.56
-//   12-Apr-26   AMZN MKTPLACE             1,234.56 Cr
 function extractTransactionLines(text: string): ParsedTransaction[] {
   const out: ParsedTransaction[] = [];
   const lines = text.split(/\r?\n/);

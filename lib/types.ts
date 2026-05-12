@@ -31,25 +31,22 @@ export type TransactionType =
 
 export interface User {
   _id?: ObjectId;
-  /** Identity = the user's Gmail address. Set during OAuth, never changed. */
+  // Identity = Gmail address; set at OAuth, never changed.
   email: string;
   firstName?: string;
   lastName?: string;
-  dob?: string; // YYYY-MM-DD
-  /** URL to the user's Google profile picture, if provided in the OAuth userinfo. */
+  dob?: string;
   picture?: string;
   createdAt: Date;
   updatedAt: Date;
 
-  // Gmail OAuth tokens — present iff the user has connected their inbox.
-  // (Always present in this app since OAuth is the only way to sign in.)
   gmail?: {
     email: string;
     accessToken: string;
     refreshToken: string;
     tokenExpiresAt: Date;
     connectedAt: Date;
-    syncToken?: string; // historyId
+    syncToken?: string;
   };
 
   discoveryStatus: DiscoveryStatus;
@@ -72,11 +69,11 @@ export type RefetchStatus = "running" | "succeeded" | "failed";
 export interface CreditCardAccount {
   _id?: ObjectId;
   userId: string;
-  cardIssuer: string; // "HDFC Bank", "ICICI Bank", etc.
+  cardIssuer: string;
   last4: string;
   cardNetwork: CardNetwork;
-  cardName?: string; // "Regalia", "Amazon Pay" etc.
-  creditLimit?: number; // in paise
+  cardName?: string;
+  creditLimit?: number;
   availableCredit?: number;
   outstandingDue?: number;
   minPaymentDue?: number;
@@ -88,9 +85,6 @@ export interface CreditCardAccount {
   createdAt: Date;
   updatedAt: Date;
 
-  // Per-card refetch state. Same trigger-and-poll pattern as discovery —
-  // POST /api/transactions/refetch flips status to "running" and the UI
-  // polls /api/transactions/refetch/status until it's terminal.
   refetchStatus?: RefetchStatus;
   refetchStartedAt?: Date;
   refetchFinishedAt?: Date;
@@ -102,8 +96,8 @@ export interface CreditCardStatement {
   _id?: ObjectId;
   userId: string;
   accountId: string;
-  emailMessageId: string; // dedup key
-  cardIdentifier: string; // <issuer>_<last4>
+  emailMessageId: string;
+  cardIdentifier: string;
   billingStartDate?: Date;
   billingEndDate?: Date;
   statementDate: Date;
@@ -123,10 +117,11 @@ export interface CreditCardStatement {
 
 export interface CreditCardTransaction {
   _id?: ObjectId;
-  internalId: string; // unique - "pdf_<issuer>_<last4>_<seq>" or "alert_<msgId>"
+  // Format: "pdf_<issuer>_<last4>_<seq>" or "alert_<msgId>". Unique index dedups.
+  internalId: string;
   userId: string;
   accountId: string;
-  amount: number; // paise
+  amount: number;
   transactionDate: Date;
   description: string;
   merchant?: string;
@@ -155,7 +150,7 @@ export interface EmailRawEntry {
 
 export interface ParsedTransaction {
   date: Date;
-  amount: number; // paise
+  amount: number;
   description: string;
   merchant?: string;
   type: TransactionType;
@@ -170,7 +165,7 @@ export interface ParsedStatement {
   statementDate?: Date;
   billingStart?: Date;
   billingEnd?: Date;
-  totalDue?: number; // paise
+  totalDue?: number;
   minDue?: number;
   creditLimit?: number;
   availableCredit?: number;

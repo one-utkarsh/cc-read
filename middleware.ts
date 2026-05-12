@@ -6,9 +6,6 @@ const SECRET = new TextEncoder().encode(
 );
 const COOKIE = "cc_session";
 
-// Pages/APIs visible to unauthenticated users.
-// /connect is the entry page where the user signs in with Google.
-// /api/gmail/{connect,callback} are the OAuth handshake endpoints.
 const PUBLIC_PATHS = [
   "/connect",
   "/api/gmail/connect",

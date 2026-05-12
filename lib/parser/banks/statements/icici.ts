@@ -1,14 +1,3 @@
-// ICICI Bank credit card statement PDF parser.
-//
-// Layout cues:
-//   - ₹ symbol comes through extracted text as "Á" or "À" or backtick.
-//   - Two-date concatenation: "February 28, 2026March 18, 2026" — first is
-//     statement date, second is payment due date (no separator!).
-//   - Credit summary block: 4 amounts in a row after run-together labels:
-//     "Credit Limit (Including cash)Available Credit (Including cash)Cash LimitAvailable Cash
-//      Á3,50,000.00Á2,43,224.00Á35,000.00Á24,500.00"
-//   - Card number: "5241XXXXXXXX7000"
-
 import type { ParsedStatement } from "@/lib/types";
 import {
   parseIndianAmountToPaise,
@@ -57,7 +46,6 @@ export function parseICICIStatement(text: string): ParsedStatement | null {
   let cardName: string | undefined;
   let last4 = "";
 
-  // Statement period
   const period = STMT_PERIOD_RE.exec(text);
   if (period) {
     const s = parseFullMonthDate(period[1]);
@@ -73,7 +61,8 @@ export function parseICICIStatement(text: string): ParsedStatement | null {
     }
   }
 
-  // Due date — explicit or two-date trick
+  // ICICI often concatenates statement and due dates with no separator:
+  // "February 28, 2026March 18, 2026". Fall back to that if no explicit label.
   const explicit = DUE_DATE_RE.exec(text);
   if (explicit) {
     const d = parseFullMonthDate(explicit[1]);
@@ -98,7 +87,6 @@ export function parseICICIStatement(text: string): ParsedStatement | null {
     }
   }
 
-  // Total due / min due — first two ₹-prefixed amounts in the document.
   const allAmounts = [...text.matchAll(new RegExp(ICICI_AMT, "g"))];
   if (allAmounts.length >= 2) {
     const a = parseIndianAmountToPaise(allAmounts[0][1]);
@@ -110,7 +98,6 @@ export function parseICICIStatement(text: string): ParsedStatement | null {
     }
   }
 
-  // Credit limits block
   const block = CREDIT_LIMITS_BLOCK_RE.exec(text);
   if (block) {
     const tl = parseIndianAmountToPaise(block[1]);
@@ -125,7 +112,6 @@ export function parseICICIStatement(text: string): ParsedStatement | null {
     }
   }
 
-  // Card name
   const cnRe = /(?:Retail[_\s]+)?(\w[\w\s]*?)\s*(?:\n\s*)?CREDIT\s+CARD\s+STATEMENT/i;
   const cnMatch = cnRe.exec(text);
   if (cnMatch) {
@@ -133,12 +119,10 @@ export function parseICICIStatement(text: string): ParsedStatement | null {
     if (n && n.length <= 60 && !/icici/i.test(n)) cardName = n;
   }
 
-  // Last 4
   const card = CARD_NUMBER_RE.exec(text);
   if (card) last4 = card[2];
   if (!last4) last4 = extractLast4Generic(text);
 
-  // Transactions intentionally not parsed here — they come from alert emails.
   if (extracted === 0 && !last4) return null;
   if (!last4) return null;
 

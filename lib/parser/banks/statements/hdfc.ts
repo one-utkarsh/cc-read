@@ -1,16 +1,3 @@
-// HDFC Bank credit card statement PDF parser.
-//
-// Layout cues:
-//   - Billing period:   "23 Nov, 2025 - 22 Dec, 2025"
-//   - Due date:         "DUE DATE11 Jan, 2026" (no space between label and date)
-//   - Total due:        "TOTAL AMOUNT DUEC4,747.00" (₹ → C in extracted text)
-//   - Min due:          "MINIMUM DUEC240.00"
-//   - Credit limits:    Three labels run together, then three amounts run together:
-//     "TOTAL CREDIT LIMIT(Including Cash)AVAILABLE CREDIT LIMITAVAILABLE CASH LIMIT
-//      C3,00,000C2,95,253C1,20,000"
-//   - Card number:      "00361010XXXX2195"
-//   - Card name:        "<CardName> Credit Card Statement"
-
 import type { ParsedStatement } from "@/lib/types";
 import {
   PDF_AMT,
@@ -38,8 +25,7 @@ const CARD_NUMBER_RE = /\d{4,}X{2,}(\d{4})/;
 const CARD_NAME_RE = /(.+?)\s+Credit\s+Card\s+Statement/i;
 
 export function isHDFCStatement(text: string): boolean {
-  // Look only at the header — IDFC statements may mention HDFC IFSC in a
-  // footer, which would otherwise false-match.
+  // IDFC statements mention HDFC IFSC in payment-instructions footers — guard.
   const head = text.slice(0, 800);
   if (/\bIDFC\b/i.test(head)) return false;
   return /HDFC\s*Bank/i.test(head) || /hdfcbank\.(?:net|com)/i.test(head);
@@ -100,7 +86,6 @@ export function parseHDFCStatement(text: string): ParsedStatement | null {
     }
   }
 
-  // Credit limits — try the run-together block first
   const block = CREDIT_LIMITS_BLOCK_RE.exec(text);
   if (block) {
     const tl = parseIndianAmountToPaise(block[1]);
@@ -114,7 +99,6 @@ export function parseHDFCStatement(text: string): ParsedStatement | null {
       extracted++;
     }
   }
-  // Fallbacks: individual labels
   if (creditLimit == null) {
     const m = TOTAL_LIMIT_RE.exec(text);
     if (m) creditLimit = parseIndianAmountToPaise(m[1]) || undefined;
@@ -124,7 +108,6 @@ export function parseHDFCStatement(text: string): ParsedStatement | null {
     if (m) availableCredit = parseIndianAmountToPaise(m[1]) || undefined;
   }
 
-  // Card name
   const cn = CARD_NAME_RE.exec(text);
   if (cn) {
     let name = cn[1].trim();
@@ -134,12 +117,10 @@ export function parseHDFCStatement(text: string): ParsedStatement | null {
     }
   }
 
-  // Last 4
   const card = CARD_NUMBER_RE.exec(text);
   if (card) last4 = card[1];
   if (!last4) last4 = extractLast4Generic(text);
 
-  // Transactions intentionally not parsed here — they come from alert emails.
   if (extracted === 0 && !last4) return null;
   if (!last4) return null;
 

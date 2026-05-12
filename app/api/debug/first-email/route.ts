@@ -1,8 +1,6 @@
-// Debug-only: fetch the newest email from a user's Gmail by their address.
-// No auth. Use ?email=<gmail-address>.
+// Debug-only, no auth. ?email=<gmail-address>. DO NOT ship to public host.
 
 import { NextRequest, NextResponse } from "next/server";
-import { ObjectId } from "mongodb";
 import { users } from "@/lib/db/mongo";
 import { getGmailClient } from "@/lib/gmail/client";
 import { listMessageIds, getMessage } from "@/lib/gmail/fetch";

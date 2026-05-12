@@ -13,17 +13,16 @@ export function detectIssuerFromSender(from: string): string | null {
   if (f.includes("yesbank")) return "Yes Bank";
   if (f.includes("standardchartered") || f.includes("sc.com")) return "Standard Chartered";
   if (f.includes("citi")) return "Citibank";
+  if (f.includes("hsbc")) return "HSBC";
+  if (f.includes("bobcard") || f.includes("bankofbaroda")) return "BOBCARD";
   return null;
 }
 
-// Detect the issuer from the PDF header.
-// IMPORTANT: only look at the first ~800 chars — banks always print their
-// name at the top of the statement. Searching the whole document leads to
-// false matches (e.g. an IDFC statement may mention "HDFC IFSC" in a
-// payment-instructions footer and falsely look like an HDFC statement).
+// Only scan the first ~800 chars — IDFC statements mention "HDFC IFSC" in
+// payment-instructions footers and would otherwise false-match as HDFC.
 export function detectIssuerFromText(text: string): string | null {
   const head = text.slice(0, 800).toLowerCase();
-  // IDFC needs to be checked before HDFC (substring "dfc" overlaps).
+  // IDFC must come before HDFC — substring overlap.
   if (/\bidfc\s*(first)?\s*bank\b|\bfirst\s+select\b|\bidfc\s+first\b/.test(head)) {
     return "IDFC First Bank";
   }
@@ -44,6 +43,7 @@ export function detectIssuerFromText(text: string): string | null {
     return "AU Small Finance Bank";
   }
   if (/\bhsbc\b/.test(head)) return "HSBC";
+  if (/\bbobcard\b|\bbank\s+of\s+baroda\b/.test(head)) return "BOBCARD";
   return null;
 }
 
