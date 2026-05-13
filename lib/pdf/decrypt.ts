@@ -43,23 +43,32 @@ export async function decryptAndExtract(
     return { text: direct.text, isDecrypted: false, wasPasswordProtected: false };
   }
 
-  const start = Date.now();
-  let attempts = 0;
-  for (const c of candidates) {
-    if (Date.now() - start > TIMEOUT_MS || attempts >= MAX_ATTEMPTS) break;
-    attempts++;
-    const r = openAndExtract(mupdf, bytes, c.password);
-    if (r.ok) {
-      return {
-        text: r.text,
-        isDecrypted: true,
-        passwordUsed: c.password,
-        passwordSchema: c.schema,
-        wasPasswordProtected: true,
-      };
+  // mupdf prints "syntax error: expected object number" to stderr on every
+  // wrong password — that's 1M spam lines during a brute force. Silence
+  // console.error for the duration of the loop only.
+  const origError = console.error;
+  console.error = () => {};
+  try {
+    const start = Date.now();
+    let attempts = 0;
+    for (const c of candidates) {
+      if (Date.now() - start > TIMEOUT_MS || attempts >= MAX_ATTEMPTS) break;
+      attempts++;
+      const r = openAndExtract(mupdf, bytes, c.password);
+      if (r.ok) {
+        return {
+          text: r.text,
+          isDecrypted: true,
+          passwordUsed: c.password,
+          passwordSchema: c.schema,
+          wasPasswordProtected: true,
+        };
+      }
     }
+    return { text: "", isDecrypted: false, wasPasswordProtected: true };
+  } finally {
+    console.error = origError;
   }
-  return { text: "", isDecrypted: false, wasPasswordProtected: true };
 }
 
 interface OpenResult {
