@@ -366,11 +366,29 @@ async function processOneStatementEmail(
   }
 
   const a = await accounts();
-  const existingAcc = await a.findOne({
+  // Primary match: same user + same issuer + same last4 (the unique index key).
+  let existingAcc = await a.findOne({
     userId,
     cardIssuer: parsed.cardIssuer,
     last4: parsed.last4,
   });
+  // Fallback: same user + same last4, regardless of issuer-string variant.
+  // Two statements for the same physical card can yield slightly different
+  // issuer strings ("SBI Card" vs "SBI Cards" from different parser tiers) —
+  // never spawn a second account when the card is clearly the same.
+  if (!existingAcc) {
+    existingAcc = await a.findOne({
+      userId,
+      last4: parsed.last4,
+      isActive: true,
+    });
+    if (existingAcc) {
+      console.log(
+        `[discovery] reusing existing account ${existingAcc._id} for last4=${parsed.last4} ` +
+          `(stored issuer="${existingAcc.cardIssuer}", parsed issuer="${parsed.cardIssuer}")`
+      );
+    }
+  }
   const now = new Date();
   let accountId: string;
   if (existingAcc) {
@@ -429,6 +447,8 @@ async function processOneStatementEmail(
         creditLimit: parsed.creditLimit,
         availableCredit: parsed.availableCredit,
         dueDate: parsed.dueDate,
+        rewardType: parsed.rewardType,
+        rewardAmount: parsed.rewardAmount,
         sourceType,
         isDecrypted,
       },

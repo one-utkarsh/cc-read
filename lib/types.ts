@@ -92,6 +92,8 @@ export interface CreditCardAccount {
   refetchError?: string;
 }
 
+export type RewardType = "cashback" | "points";
+
 export interface CreditCardStatement {
   _id?: ObjectId;
   userId: string;
@@ -106,6 +108,10 @@ export interface CreditCardStatement {
   creditLimit?: number;
   availableCredit?: number;
   dueDate?: Date;
+  // Either cashback (rupees → stored as paise) OR points (raw count), never
+  // both. rewardType says which scale rewardAmount uses.
+  rewardType?: RewardType;
+  rewardAmount?: number;
   transactionCount: number;
   totalSpend: number;
   totalCredits: number;
@@ -170,5 +176,7 @@ export interface ParsedStatement {
   creditLimit?: number;
   availableCredit?: number;
   dueDate?: Date;
+  rewardType?: RewardType;
+  rewardAmount?: number;
   transactions: ParsedTransaction[];
 }

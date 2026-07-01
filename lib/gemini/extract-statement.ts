@@ -21,7 +21,9 @@ Return a JSON object with this exact shape:
   "minDue": number|null,           // in paise
   "creditLimit": number|null,      // in paise
   "availableCredit": number|null,  // in paise
-  "dueDate": string|null           // ISO date YYYY-MM-DD
+  "dueDate": string|null,          // ISO date YYYY-MM-DD
+  "rewardType": "cashback"|"points"|null,  // see "reward extraction" rule below
+  "rewardAmount": number|null      // paise if rewardType=cashback, raw count if rewardType=points
 }
 
 Rules:
@@ -54,6 +56,39 @@ Examples of correct cardName extraction:
   PDF says "Tata Neu Infinity SBI Credit Card"         → cardName: "Tata Neu Infinity"
   PDF says "American Express Membership Rewards Card"  → cardName: "Membership Rewards"
   PDF only says "SBI Card" (no variant)                → cardName: null
+
+reward extraction — IMPORTANT:
+A credit card earns EITHER cashback (rupees credited back) OR reward points
+(a count that the user later redeems), never both as the primary mechanism.
+Determine which kind this card uses and extract the value FOR THIS STATEMENT
+PERIOD only (not lifetime totals).
+
+Rules:
+  1. rewardType = "cashback" if the statement shows a "Cashback Earned",
+     "Card Cashback", "Cashback this month", "Offer Cashback", "CASHBACK
+     SUMMARY" section with rupee amounts. rewardAmount = the rupee value
+     converted to paise (rupees × 100). Use the "this statement / this
+     month" column if multiple columns are shown (this-statement, this-year,
+     lifetime) — NOT the lifetime total.
+  2. rewardType = "points" if the statement shows "Reward Points Earned",
+     "Points this statement", "Membership Rewards points earned", etc.
+     rewardAmount = the integer count (NO multiplication by 100).
+  3. If the statement shows BOTH cashback and points sections, prefer
+     "cashback" — it's almost always the primary mechanism on cashback cards.
+  4. If neither is shown, both are zero, or you can't tell, return
+     rewardType: null and rewardAmount: null.
+
+Examples:
+  "CARD CASHBACK SUMMARY ... For this statement: 1,134.00"
+     → rewardType: "cashback", rewardAmount: 113400
+  "Offer Cashback (₹) For this statement 0.00 ... Card Cashback 1,134"
+     → rewardType: "cashback", rewardAmount: 113400  (use Card Cashback)
+  "Reward Points earned this statement: 2,450"
+     → rewardType: "points", rewardAmount: 2450
+  "Membership Rewards points earned: 1,250"
+     → rewardType: "points", rewardAmount: 1250
+  No reward section visible
+     → rewardType: null, rewardAmount: null
 {DECRYPTION_HINT}
 PDF TEXT:
 """
@@ -150,8 +185,15 @@ function normalize(o: Record<string, unknown>): ParsedStatement | null {
     creditLimit: numOrUndef(o.creditLimit),
     availableCredit: numOrUndef(o.availableCredit),
     dueDate: parseDate(o.dueDate),
+    rewardType: parseRewardType(o.rewardType),
+    rewardAmount: numOrUndef(o.rewardAmount),
     transactions: [],
   };
+}
+
+function parseRewardType(v: unknown): "cashback" | "points" | undefined {
+  if (v === "cashback" || v === "points") return v;
+  return undefined;
 }
 
 function parseDate(v: unknown): Date | undefined {
