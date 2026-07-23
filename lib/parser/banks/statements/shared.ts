@@ -2,8 +2,10 @@ import type { ParsedTransaction, TransactionType } from "@/lib/types";
 
 // PDF text extraction garbles ₹ into different characters per bank font:
 // HDFC → "C"/"c", ICICI → "Á"/"À"/backtick, Axis → preserved or omitted.
-// Amount patterns accept any of these as the optional prefix.
-export const PDF_AMT_PREFIX = "[CcÁÀRr₹\\`]?\\s*";
+// Amount patterns accept any of these as the optional prefix. The LEADING \s*
+// is essential: in the header block the label and value land on separate lines
+// ("MINIMUM DUE\nC380.00"), so whitespace precedes the currency glyph.
+export const PDF_AMT_PREFIX = "\\s*[CcÁÀRr₹\\`]?\\s*";
 export const PDF_AMT_GROUP = "([\\d,]+\\.?\\d*)";
 export const PDF_AMT = PDF_AMT_PREFIX + PDF_AMT_GROUP;
 

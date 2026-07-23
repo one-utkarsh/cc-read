@@ -52,3 +52,18 @@ export function isStatementComplete(s: ParsedStatement | null): boolean {
   if (s.dueDate == null) return false;
   return true;
 }
+
+// Lists exactly which required fields are missing, so logs can say WHY we fell
+// through to the Gemini fallback (mirrors pfm's MissingFields). Keep the checks
+// in sync with isStatementComplete above.
+export function missingStatementFields(s: ParsedStatement | null): string[] {
+  if (!s) return ["all"];
+  const miss: string[] = [];
+  if (!s.last4) miss.push("last4");
+  if (!s.cardIssuer || s.cardIssuer === "Unknown Bank") miss.push("issuer");
+  if (s.totalDue == null) miss.push("total_due");
+  if (s.minDue == null) miss.push("min_due");
+  if (s.creditLimit == null) miss.push("credit_limit");
+  if (s.dueDate == null) miss.push("due_date");
+  return miss;
+}

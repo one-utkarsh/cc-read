@@ -10,6 +10,9 @@ const PUBLIC_PATHS = [
   "/connect",
   "/api/gmail/connect",
   "/api/gmail/callback",
+  // Gmail → Pub/Sub push webhook: no session cookie (it's Google calling us),
+  // so it must bypass the auth guard. The route validates by emailAddress.
+  "/api/gmail/push",
 ];
 
 export async function middleware(req: NextRequest) {

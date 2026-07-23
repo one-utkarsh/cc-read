@@ -12,6 +12,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { exchangeCodeForTokens } from "@/lib/gmail/client";
 import { users } from "@/lib/db/mongo";
 import { setSessionCookie } from "@/lib/auth/session";
+import { startWatch } from "@/lib/gmail/watch";
 
 export const runtime = "nodejs";
 
@@ -74,6 +75,11 @@ export async function GET(req: NextRequest) {
     // Shouldn't happen — upsert just ran.
     return NextResponse.redirect(`${appUrl}/connect?error=user_not_found`);
   }
+
+  // Register the Gmail watch for real-time push (stores gmail.historyId cursor).
+  // Fire-and-forget + no-op when GMAIL_PUBSUB_TOPIC is unset. Runs AFTER the
+  // gmail upsert above so it isn't clobbered by that $set.
+  void startWatch(user._id!.toString());
 
   // Decide where to send the user next.
   let redirectPath = "/dashboard";

@@ -25,6 +25,7 @@ import { decryptAndExtract } from "@/lib/pdf/decrypt";
 import {
   parseStatementByBank,
   isStatementComplete,
+  missingStatementFields,
 } from "@/lib/parser/banks/statements";
 import { extractStatementWithGemini } from "@/lib/gemini/extract-statement";
 import { isGeminiConfigured } from "@/lib/gemini/client";
@@ -40,13 +41,26 @@ import type {
 const DISCOVERY_DAYS = 35;
 const MAX_DISCOVERY_EMAILS = 80;
 
-interface Progress {
+export interface Progress {
   emailsFound: number;
   emailsScanned: number;
   pdfsAttempted: number;
   pdfsDecrypted: number;
   cardsFound: number;
   currentStep: string;
+}
+
+// A throwaway Progress for callers (real-time) that don't surface discovery
+// progress to the UI.
+export function emptyProgress(): Progress {
+  return {
+    emailsFound: 0,
+    emailsScanned: 0,
+    pdfsAttempted: 0,
+    pdfsDecrypted: 0,
+    cardsFound: 0,
+    currentStep: "realtime",
+  };
 }
 
 export async function runDiscovery(userId: string): Promise<void> {
@@ -183,7 +197,10 @@ export async function runDiscovery(userId: string): Promise<void> {
   }
 }
 
-async function processOneStatementEmail(
+// Exported so the real-time pipeline (lib/workers/process-email.ts) can reuse
+// the exact multi-bank statement path instead of duplicating it. Discovery
+// passes a live Progress; real-time passes a throwaway one.
+export async function processOneStatementEmail(
   userId: string,
   user: User,
   messageId: string,
@@ -303,8 +320,14 @@ async function processOneStatementEmail(
         `parsed=${parsed ? `${parsed.cardIssuer} ****${parsed.last4} (totalDue=${parsed.totalDue}, limit=${parsed.creditLimit})` : "null"}`
     );
 
+    if (!isStatementComplete(parsed)) {
+      const missing = missingStatementFields(parsed).join(",");
+      console.log(
+        `[discovery] statement incomplete msg=${messageId} last4=${parsed?.last4 ?? "?"} ` +
+          `missing=[${missing}] → ${isGeminiConfigured() ? "AI fallback" : "AI disabled, keeping regex"}`
+      );
+    }
     if (!isStatementComplete(parsed) && isGeminiConfigured()) {
-      console.log("[discovery] result is sparse — trying Gemini fallback");
       // Schema reveals where last4 lives inside the cracked password so the
       // LLM doesn't have to guess it from the masked PDF text.
       const g = await extractStatementWithGemini(
@@ -316,8 +339,6 @@ async function processOneStatementEmail(
       if (g && (!parsed || g.last4)) {
         parsed = g;
       }
-    } else if (!isStatementComplete(parsed)) {
-      console.log("[discovery] result sparse but Gemini not configured — keeping regex result");
     }
 
     if (parsed?.last4) {
@@ -336,6 +357,13 @@ async function processOneStatementEmail(
     if (bodyText.length > 200) {
       const bodyAttempt = parseStatementByBank(bodyText);
       parsed = bodyAttempt.parsed;
+      if (!isStatementComplete(parsed)) {
+        const missing = missingStatementFields(parsed).join(",");
+        console.log(
+          `[discovery] body statement incomplete msg=${messageId} last4=${parsed?.last4 ?? "?"} ` +
+            `missing=[${missing}] → ${isGeminiConfigured() ? "AI fallback" : "AI disabled, keeping regex"}`
+        );
+      }
       if (!isStatementComplete(parsed) && isGeminiConfigured()) {
         const g = await extractStatementWithGemini(bodyText);
         if (g && (!parsed || g.last4)) {

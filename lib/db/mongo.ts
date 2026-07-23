@@ -5,6 +5,7 @@ import type {
   CreditCardStatement,
   CreditCardTransaction,
   EmailRawEntry,
+  CategoryRule,
 } from "@/lib/types";
 
 const uri = process.env.MONGODB_URI || "mongodb://localhost:27017";
@@ -39,6 +40,9 @@ export async function getDb(): Promise<Db> {
 
 async function ensureIndexes(db: Db) {
   await db.collection<User>("users").createIndex({ email: 1 }, { unique: true });
+  // Push→user lookup by the connected Gmail address (sparse: only users who
+  // connected Gmail have gmail.email).
+  await db.collection<User>("users").createIndex({ "gmail.email": 1 }, { sparse: true });
   await db
     .collection<CreditCardAccount>("cc_accounts")
     .createIndex({ userId: 1, cardIssuer: 1, last4: 1 }, { unique: true });
@@ -53,9 +57,17 @@ async function ensureIndexes(db: Db) {
   await db
     .collection<CreditCardTransaction>("cc_transactions")
     .createIndex({ userId: 1, accountId: 1, transactionDate: -1 });
+  // Backs the untagged scan (find txns with no categorySource yet).
+  await db
+    .collection<CreditCardTransaction>("cc_transactions")
+    .createIndex({ userId: 1, categorySource: 1 });
   await db
     .collection<EmailRawEntry>("cc_email_entries")
     .createIndex({ userId: 1, emailMessageId: 1 }, { unique: true });
+  // One rule per (user, merchant) — upserted on user category override.
+  await db
+    .collection<CategoryRule>("cc_category_rules")
+    .createIndex({ userId: 1, merchantKey: 1 }, { unique: true });
 }
 
 export async function users(): Promise<Collection<User>> {
@@ -72,4 +84,7 @@ export async function transactions(): Promise<Collection<CreditCardTransaction>>
 }
 export async function emailEntries(): Promise<Collection<EmailRawEntry>> {
   return (await getDb()).collection<EmailRawEntry>("cc_email_entries");
+}
+export async function categoryRules(): Promise<Collection<CategoryRule>> {
+  return (await getDb()).collection<CategoryRule>("cc_category_rules");
 }

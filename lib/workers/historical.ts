@@ -7,12 +7,14 @@ import {
 } from "@/lib/db/mongo";
 import { getGmailClient } from "@/lib/gmail/client";
 import { buildAlertSearchQuery } from "@/lib/gmail/search";
-import { listMessageIds, getMessage } from "@/lib/gmail/fetch";
+import { listMessageIds, getMessage, type FetchedEmail } from "@/lib/gmail/fetch";
 import { classifyEmail } from "@/lib/parser/classify";
 import { parseTransactionAlert } from "@/lib/parser/alerts";
+import { runCategorization } from "@/lib/workers/categorize";
 import type {
   CreditCardAccount,
   CreditCardTransaction,
+  EmailType,
 } from "@/lib/types";
 import type { gmail_v1 } from "googleapis";
 
@@ -57,6 +59,12 @@ export async function runHistorical(userId: string): Promise<void> {
         },
       }
     );
+
+    // Categorize the freshly-inserted transactions (fire-and-forget, same
+    // inline pattern the workers already use).
+    if (totalNew > 0) {
+      void runCategorization(userId);
+    }
   } catch (e) {
     console.error("[historical] failed", e);
     await u.updateOne(
@@ -120,6 +128,10 @@ export async function runHistoricalForCard(
     const gmail = await getGmailClient(userId);
     const inserted = await syncOneCard(gmail, userId, card);
     console.log(`[historical] refetch complete — inserted ${inserted} transactions`);
+
+    if (inserted > 0) {
+      void runCategorization(userId);
+    }
 
     await a.updateOne(
       { _id: card._id },
@@ -218,6 +230,22 @@ async function processOneEmail(
     return 0;
   }
 
+  return insertAlertTransaction(userId, accountId, messageId, email, cls);
+}
+
+// insertAlertTransaction parses an already-fetched alert email and inserts the
+// transaction under accountId. Exported so the real-time pipeline reuses the
+// exact alert path (parse → direction/type → dedup by internalId) after it has
+// matched the card by last4. Marks the email event processed either way.
+export async function insertAlertTransaction(
+  userId: string,
+  accountId: string,
+  messageId: string,
+  email: FetchedEmail,
+  cls: EmailType
+): Promise<number> {
+  const ee = await emailEntries();
+
   const result = parseTransactionAlert({
     from: email.from,
     subject: email.subject,
@@ -226,9 +254,21 @@ async function processOneEmail(
   });
 
   if (!result.txn) {
+    // Say WHY the alert yielded no transaction, so the log is a running to-do
+    // list of formats/signals the regex missed (mirrors pfm's drop reasons).
+    const reason = !result.last4
+      ? "no_card"
+      : !result.issuer
+        ? "no_issuer"
+        : "parse_failed";
+    console.log(
+      `[historical] alert unparsed msg=${messageId} from=${email.from} ` +
+        `subj="${email.subject.slice(0, 60)}" issuer=${result.issuer ?? "?"} ` +
+        `last4=${result.last4 ?? "?"} reason=${reason}`
+    );
     await ee.updateOne(
       { userId, emailMessageId: messageId },
-      { $set: { processed: true, processingError: "parse_failed" } }
+      { $set: { processed: true, processingError: reason } }
     );
     return 0;
   }
@@ -246,34 +286,47 @@ async function processOneEmail(
   const t = await transactions();
   const internalId = `alert_${messageId}`;
   const now = new Date();
-  try {
-    await t.insertOne({
-      internalId,
-      userId,
-      accountId,
-      amount,
-      transactionDate: result.txn.date,
-      description: result.txn.description,
-      merchant: result.txn.merchant,
-      transactionType: type,
-      category: "Untagged",
-      preserveTag: false,
-      emailMessageId: messageId,
-      source: "email_alert",
-      createdAt: now,
-      updatedAt: now,
-    } satisfies CreditCardTransaction);
-    await ee.updateOne(
-      { userId, emailMessageId: messageId },
-      { $set: { processed: true } }
-    );
-    return 1;
-  } catch {
-    // Duplicate internalId — txn already inserted by an earlier run.
-    await ee.updateOne(
-      { userId, emailMessageId: messageId },
-      { $set: { processed: true } }
-    );
-    return 0;
+
+  // Upsert (not insert-or-skip) so a re-sync HEALS rows written by an older
+  // parser — e.g. a merchant that used to come out "Unknown" now refreshes to
+  // the real name. The parsed fields (amount, date, merchant, ...) are always
+  // refreshed; identity + createdAt are set only on first insert.
+  const existing = await t.findOne({ internalId });
+  const parsedChanged =
+    !existing ||
+    existing.merchant !== result.txn.merchant ||
+    existing.amount !== amount ||
+    existing.transactionDate?.getTime() !== result.txn.date.getTime();
+
+  const set: Record<string, unknown> = {
+    userId,
+    accountId,
+    amount,
+    transactionDate: result.txn.date,
+    description: result.txn.description,
+    merchant: result.txn.merchant,
+    transactionType: type,
+    source: "email_alert",
+    emailMessageId: messageId,
+    updatedAt: now,
+  };
+  // Re-categorize on the next pass ONLY when the parse changed and the user
+  // hasn't manually tagged it — $unset categorySource so the untagged scan
+  // ({ categorySource: { $exists: false } }) picks it up again. A user override
+  // (preserveTag) is never disturbed.
+  const update: Record<string, unknown> = {
+    $set: set,
+    $setOnInsert: { internalId, preserveTag: false, createdAt: now },
+  };
+  if (parsedChanged && !existing?.preserveTag) {
+    set.category = "Untagged";
+    update.$unset = { categorySource: "", aiMerchant: "", aiReason: "" };
   }
+
+  await t.updateOne({ internalId }, update, { upsert: true });
+  await ee.updateOne(
+    { userId, emailMessageId: messageId },
+    { $set: { processed: true } }
+  );
+  return existing ? 0 : 1;
 }

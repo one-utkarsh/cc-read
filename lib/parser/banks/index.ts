@@ -11,28 +11,84 @@ export interface AlertParseInput {
 
 export type AlertParser = (i: AlertParseInput) => ParsedTransaction | null;
 
-export const HDFC: AlertParser = ({ subject, body, receivedAt }) => {
-  const all = `${subject}\n${body}`;
+// combineDateTime folds a captured "HH:MM" / "HH:MM:SS" into an existing date,
+// so alerts that carry a time-of-day get the real time instead of midnight.
+// Returns the date unchanged when the time is empty/unparseable.
+function combineDateTime(date: Date, hhmmss: string | undefined): Date {
+  const s = (hhmmss || "").trim();
+  if (!s) return date;
+  const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(s);
+  if (!m) return date;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  const sec = m[3] ? Number(m[3]) : 0;
+  if (h > 23 || min > 59 || sec > 59) return date;
+  return new Date(
+    Date.UTC(
+      date.getUTCFullYear(),
+      date.getUTCMonth(),
+      date.getUTCDate(),
+      h,
+      min,
+      sec
+    )
+  );
+}
 
+// HDFC's newer HTML alerts arrive with markdown-style *bold* markers after the
+// HTML→text conversion, e.g. "towards *PYU*Swiggy Food* on *21 Apr, 2026 at
+// 21:56:26*". Those wrapping asterisks broke the "towards <merchant> on <date>"
+// match (the date was prefixed with '*'). We strip emphasis asterisks that sit
+// against whitespace/line boundaries, while preserving mid-token separators
+// like the "PYU*" / "RAZ*" merchant prefix (asterisk glued between letters).
+function stripEmphasisMarkers(s: string): string {
+  return s
+    .replace(/(^|\s)\*+/g, "$1") // '*' after start/whitespace (opening bold)
+    .replace(/\*+(?=\s|$)/gm, ""); // '*' before whitespace/end (closing bold)
+}
+
+export const HDFC: AlertParser = ({ subject, body, receivedAt }) => {
+  const all = stripEmphasisMarkers(`${subject}\n${body}`);
+
+  // Accept "is | has been | was debited" and an optional trailing "at HH:MM:SS"
+  // (matches pfm's hdfcDebited).
   const mB =
-    /(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)\s+is\s+debited[\s\S]*?towards\s+([^\n]+?)\s+on\s+(\d{1,2}\s+[A-Za-z]{3,9},?\s+\d{2,4})/i.exec(
+    /(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)\s+(?:is|has\s+been|was)\s+debited[\s\S]*?towards\s+([^\n]+?)\s+on\s+(\d{1,2}\s+[A-Za-z]{3,9},?\s+\d{2,4})(?:\s+at\s+(\d{1,2}:\d{2}(?::\d{2})?))?/i.exec(
       all
     );
   if (mB) {
     const amount = Number(mB[1].replace(/,/g, "")) * 100;
     const merchant = cleanHDFCMerchant(mB[2]);
-    const date = parseFlexibleDate(mB[3], receivedAt.getUTCFullYear()) || receivedAt;
+    let date = parseFlexibleDate(mB[3], receivedAt.getUTCFullYear()) || receivedAt;
+    date = combineDateTime(date, mB[4]);
     return mkPurchase(amount, merchant, date);
   }
 
   const mA =
-    /spent\s+(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)\s+on\s+hdfc.*?(?:at|on)\s+([\w\s\-&'.]+?)\s+on\s+([\d/-]+)/i.exec(
+    /spent\s+(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)\s+on\s+hdfc.*?(?:at|on)\s+([\w\s\-&'.]+?)\s+on\s+([\d/-]+)(?:\s+at\s+(\d{1,2}:\d{2}(?::\d{2})?))?/i.exec(
       all
     );
   if (mA) {
     const amount = Number(mA[1].replace(/,/g, "")) * 100;
     const merchant = cleanHDFCMerchant(mA[2]);
-    const date = parseFlexibleDate(mA[3], receivedAt.getUTCFullYear()) || receivedAt;
+    let date = parseFlexibleDate(mA[3], receivedAt.getUTCFullYear()) || receivedAt;
+    date = combineDateTime(date, mA[4]);
+    return mkPurchase(amount, merchant, date);
+  }
+
+  // Common HDFC UPI/card alert: "Rs.277.00 ... at <MERCHANT> on <date>" where
+  // <MERCHANT> runs up to " on <date>" / " Info:" / end. The earlier patterns
+  // require specific verbs; this one keys on "at <merchant> on <date>" which is
+  // the shape most spend alerts share, so fewer fall through to "Unknown".
+  const mC =
+    /(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)[\s\S]*?\bat\s+([A-Za-z0-9][^\n]*?)\s+on\s+(\d{1,2}[\s/\-][A-Za-z0-9]{2,9}[\s/\-]\d{2,4})(?:\s+at\s+(\d{1,2}:\d{2}(?::\d{2})?))?/i.exec(
+      all
+    );
+  if (mC) {
+    const amount = Number(mC[1].replace(/,/g, "")) * 100;
+    const merchant = cleanHDFCMerchant(mC[2]);
+    let date = parseFlexibleDate(mC[3], receivedAt.getUTCFullYear()) || receivedAt;
+    date = combineDateTime(date, mC[4]);
     return mkPurchase(amount, merchant, date);
   }
 
@@ -219,7 +275,12 @@ function genericPurchaseFallback(
 
   const dm = /\bon\s+(\d{1,2}[\s/\-][\w]{3,9}[\s/\-]\d{2,4})/i.exec(body) ||
              /\bon\s+(\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4})/i.exec(body);
-  const date = (dm && parseFlexibleDate(dm[1], receivedAt.getUTCFullYear())) || receivedAt;
+  let date = (dm && parseFlexibleDate(dm[1], receivedAt.getUTCFullYear())) || receivedAt;
+
+  // Capture a standalone "at HH:MM(:SS)" anywhere in the alert (matches pfm's
+  // genTimeRe) so the fallback also records the real time-of-day.
+  const tm = /\bat\s+(\d{1,2}:\d{2}(?::\d{2})?)/i.exec(body);
+  if (tm) date = combineDateTime(date, tm[1]);
 
   return mkPurchase(amount, merchant, date);
 }

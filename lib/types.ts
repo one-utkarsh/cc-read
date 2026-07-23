@@ -47,6 +47,10 @@ export interface User {
     tokenExpiresAt: Date;
     connectedAt: Date;
     syncToken?: string;
+    // Real-time (Gmail watch → Pub/Sub push): the history cursor advanced on
+    // each push, and the current watch's expiry (~7 days; renewed).
+    historyId?: string;
+    watchExpiry?: Date;
   };
 
   discoveryStatus: DiscoveryStatus;
@@ -134,8 +138,28 @@ export interface CreditCardTransaction {
   transactionType: TransactionType;
   category: string;
   preserveTag: boolean;
+  // How `category` was set. Absent = never categorized (the untagged scan picks
+  // these up). "rule" = a user merchant→category rule matched; "ai" = Gemini;
+  // "user" = the user set it directly (also sets preserveTag).
+  categorySource?: "ai" | "rule" | "user";
+  aiMerchant?: string;
+  aiReason?: string;
   emailMessageId?: string;
   source: "pdf_statement" | "email_alert" | "email_statement";
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// A user-taught categorization rule: "transactions from this merchant are this
+// category." Captured when the user overrides a txn's category, then applied by
+// the categorizer's rule pre-pass and injected into the AI prompt as highest
+// priority (mirrors pfm's CategoryRuleData).
+export interface CategoryRule {
+  _id?: ObjectId;
+  userId: string;
+  merchantKey: string; // normalized (lowercased/trimmed) merchant — the match key
+  merchant: string; // display form the user's txn carried
+  category: string; // one of CC_CATEGORIES
   createdAt: Date;
   updatedAt: Date;
 }

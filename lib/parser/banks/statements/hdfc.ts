@@ -21,7 +21,15 @@ const TOTAL_LIMIT_RE = new RegExp(
 const CREDIT_LIMITS_BLOCK_RE =
   /TOTAL\s*CREDIT\s*LIMIT\s*(?:\([^)]*\))?\s*AVAILABLE\s*CREDIT\s*LIMIT\s*AVAILABLE\s*CASH\s*LIMIT\s*[CcRr₹]?\s*([\d,]+\.?\d*)\s*[CcRr₹]?\s*([\d,]+\.?\d*)\s*[CcRr₹]?\s*([\d,]+\.?\d*)/i;
 
-const CARD_NUMBER_RE = /\d{4,}X{2,}(\d{4})/;
+// Masked card number: leading digits, a run of masking chars (X or *), then the
+// real last4. HDFC masks vary in length (526873XXXXXX2691, 00361010XXXX2195),
+// so the digit/mask runs are flexible.
+const CARD_NUMBER_RE = /\d{4,}[X*]{2,}(\d{4})/;
+// Anchored on the "Credit Card No." label so we read the last4 from THAT field
+// specifically — not some other masked/long number elsewhere in the (often
+// column-jumbled) extracted text. Allows any glue between label and value.
+const CARD_NUMBER_LABELED_RE =
+  /Credit\s*Card\s*No\.?[\s\S]{0,120}?\d{4,}[X*]{2,}(\d{4})/i;
 const CARD_NAME_RE = /(.+?)\s+Credit\s+Card\s+Statement/i;
 
 export function isHDFCStatement(text: string): boolean {
@@ -117,8 +125,15 @@ export function parseHDFCStatement(text: string): ParsedStatement | null {
     }
   }
 
-  const card = CARD_NUMBER_RE.exec(text);
-  if (card) last4 = card[1];
+  // Prefer the value tied to the "Credit Card No." label (correct even when the
+  // extracted text is column-jumbled); fall back to the first masked number,
+  // then the generic patterns.
+  const labeled = CARD_NUMBER_LABELED_RE.exec(text);
+  if (labeled) last4 = labeled[1];
+  if (!last4) {
+    const card = CARD_NUMBER_RE.exec(text);
+    if (card) last4 = card[1];
+  }
   if (!last4) last4 = extractLast4Generic(text);
 
   if (extracted === 0 && !last4) return null;
